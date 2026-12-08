@@ -12,7 +12,7 @@ organization connects, described by a short connector file.
 ## 2. Getting started
 
 ```
-Rscript -e 'shiny::runApp()'               # from this folder; opens with no layers
+Rscript -e 'shiny::runApp(launch.browser = TRUE)'   # from this folder; opens in the web browser with no layers
 ```
 
 In RStudio, open `app.R` in this folder (or `app/app.R`) and press Run App.
