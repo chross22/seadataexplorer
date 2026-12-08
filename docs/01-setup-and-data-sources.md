@@ -1,0 +1,358 @@
+# Sea data explorer: setup and connecting data sources
+
+*C. H. Ross. 2026-12-07. Private: not for publication or distribution.*
+
+## 1. Scope
+
+This chapter describes how to install the Sea data explorer from a copy with no data in it, set it to a region, and
+connect an organization's own data sources: environmental fields, zooplankton samples, and whale surveys. It covers
+the region settings, the connector file that describes a source, one worked case per kind of data, keeping sources
+up to date, and sharing the app. The app itself (maps, areas, periods, charts, report) is explained in its own
+*How to use* tab and guided tour.
+
+Terms used throughout:
+
+| Term | Meaning |
+|---|---|
+| Grid | The squares every value is placed on: a fixed cell size (1/12° by default, about 8 km) over the region's bounds |
+| Time axis | One entry per calendar month between a first and a last month |
+| Layer | One mapped quantity, such as sea surface temperature or whales per 100 km |
+| Source | One data set (a file, a folder of files, or a web address) that provides one or more layers |
+| Connector | A short text file in `connectors/` that says where a source is, which columns hold position and date, and which layers to make from it |
+| Record | One row of a source: a sample, a tow, a survey segment, a sighting, or a grid value in one month |
+
+## 2. What the copy contains
+
+The copy is written by `scripts/make_template.sh` in the original repository and is sent as a folder or a zip file.
+It holds code, settings and documentation only. It holds no data files and no built layers, and its `connectors/`
+folder is empty.
+
+| Path | Contents |
+|---|---|
+| `app/app.R`, `app/www/` | The app, its scripts, styles and icons |
+| `app/data/` | Empty. Built layers are written here (`app/data/sources/`) |
+| `R/connectors.R` | Reads a connector's data, places each record on the grid, builds its layers |
+| `R/region.R` | Reads `config/region.yml` |
+| `config/region.yml` | Region name, bounds, cell size, time axis and named places (Section 4) |
+| `connectors/` | One `.yml` connector per source (Section 5) |
+| `scripts/refresh_sources.R` | Rebuilds sources outside the app (Section 7) |
+| `scripts/grid_to_csv.R` | Converts gridded files (NetCDF, GeoTIFF) to a table a connector reads (Section 6.1) |
+| `docs/examples/` | One example connector per kind of data, with placeholder paths |
+
+## 3. Installing and running
+
+R 4.1 or later is required (the copy was tested with R 4.6.1). The packages are installed once:
+
+```r
+install.packages(c("shiny", "bslib", "data.table", "leaflet", "plotly", "DT", "officer", "yaml", "viridisLite",
+                   "RColorBrewer", "htmltools", "base64enc", "curl", "jsonlite", "terra"))
+```
+
+`terra` is needed only by `scripts/grid_to_csv.R`. The app is started from the copy's top folder:
+
+```
+Rscript -e 'shiny::runApp("app")'
+```
+
+or, in RStudio, by opening `app/app.R` and pressing *Run App*. With no source connected, the Explore and Compare tabs
+show the message *No data connected yet* and a button to the Data tab. The map, time window and tour work from the
+start; layers appear as sources are connected.
+
+## 4. Setting the region
+
+The grid and time axis are set in `config/region.yml`. The copy ships with the Gulf of Maine settings as a starting
+point.
+
+| Field | Meaning | Example |
+|---|---|---|
+| `name` | Shown in the title bar and the How to use tab | `Gulf of Maine` |
+| `bounds.west`, `east`, `south`, `north` | Edges of the map in decimal degrees; west of Greenwich is negative | `-71.04167`, `-65.54167`, `41.625`, `45.29167` |
+| `resolution` | Cell size in degrees: a number or a fraction | `"1/12"` |
+| `months.from`, `months.to` | First and last month of the time axis, `YYYY-MM` | `2003-01`, `2026-06` |
+| `places` | Optional: name → `[west, east, south, north]`, offered under *Named places* as ready-made areas | `Jordan Basin: [-68.00, -67.20, 43.20, 43.80]` |
+
+Rules for choosing the settings:
+
+1. The cell size sets the finest detail the map can show. Every record is credited to the cell it falls in; the app
+   then offers squares of 1, 2, 3 and 6 cells. For monthly model or satellite fields, the cell size of those fields
+   is the natural choice (1/12° for Copernicus GLORYS12).
+2. Records outside the bounds or outside the time axis are dropped when a source is built. The Data tab reports how
+   many rows of each source were placed on the map.
+3. The number of cells is (east − west) / resolution × (north − south) / resolution; the Gulf of Maine default has
+   66 × 44 = 2,904. The map draws one square per cell at the finest square size, so a much larger grid draws more
+   slowly; a coarser `resolution` or smaller bounds keep it quick.
+4. After `config/region.yml` is changed, the app is restarted and every source is rebuilt, because built layers store
+   cell numbers of the old grid:
+
+   ```
+   Rscript scripts/refresh_sources.R --force
+   ```
+
+The app has no land mask of its own. Every cell counts as ocean, and cells with no data are drawn transparent over the
+base map.
+
+## 5. How a connector works
+
+A connector is a YAML file in `connectors/`, named `<id>.yml`. It holds no code: column names, value lists and dates
+only. The app reads every connector, places each record in its grid cell and month, and writes the result to
+`app/data/sources/<id>.rds`.
+
+### 5.1 Fields
+
+| Field | Required | Meaning |
+|---|---|---|
+| `id` | yes | Lower-case letters, digits and `_`; the file name without `.yml` |
+| `name` | yes | Shown as the group heading in the layer list |
+| `short`, `provider`, `what` | no | Shown on the source badge and in the Data tab's list of sources |
+| `access`, `use` | no | `public` or `private`, and the terms of use shown with the data. Private sources are marked in red wherever their values appear, including in reports |
+| `source.type` | yes | `file` (one file), `folder` (every CSV, TSV or TXT file in a folder, read together), or `url` (an `http` or `https` address) |
+| `source.path` / `source.url` | yes | Where the data are |
+| `source.pattern` | no | For a folder: which files to read (a regular expression); default `\.(csv\|tsv\|txt)$` |
+| `source.delimiter` | no | Column separator; detected when omitted |
+| `source.refresh_minutes` | no | For a web address that gives no change marker: how often to fetch again (default 60) |
+| `columns.lat`, `columns.lon`, `columns.date` | yes | The columns holding latitude, longitude (decimal degrees) and date |
+| `columns.date_format` | no | Needed only when dates are not in a common form, e.g. `"%d/%m/%Y"` |
+| `filter` | no | Column → list of values to keep, e.g. `species: [Fin whale, Humpback whale]`. Values are compared as text |
+| `dates.from`, `dates.to` | no | Keep only records dated in this range (`YYYY-MM-DD`) |
+| `layers` | yes | One entry per map layer (Section 5.2) |
+
+### 5.2 Layers and how values are summarized
+
+Every layer is stored as a numerator and a denominator for each cell and month. Every value the app shows, whether a
+square over a time window, a marked area, one month, or a bin of another layer, is the sum of the numerators divided
+by the sum of the denominators over everything it covers.
+
+| `stat` | Numerator | Denominator | Shown as | Use for |
+|---|---|---|---|---|
+| `mean` | `value` | 1 per record | Mean of `value` over the records | Environmental fields, densities per sample |
+| `ratio` | `value` | `per` | `scale` × total `value` / total `per` | Rates over effort: animals per 100 km, detections per hour |
+| `sum` | `value` | none | Total of `value` | Effort (km, hours), animals counted |
+| `count` | 1 per record | none | Number of records | Samples taken, sightings reported |
+
+Layer fields:
+
+| Field | Meaning |
+|---|---|
+| `id` | Lower-case letters, digits and `_`, unique within the connector |
+| `label`, `units` | Shown in the layer list, on the map legend and on charts |
+| `stat` | One of the four above |
+| `value` | A column, or a list of columns added together row by row (`[col_a, col_b]`) |
+| `per` | For `ratio`: the effort column, or a list of columns added together |
+| `scale` | For `ratio`: a multiplier, e.g. `100` for "per 100 km" |
+| `log` | `true` colours the map on a log scale, for values spanning several orders of magnitude |
+| `palette` | Map colours: `viridis` (default), `inferno`, `plasma`, `magma`, `cividis` or `mako` |
+
+Rows with an empty `value` or `per` are left out of that layer only. A `ratio` pools before dividing, so a square with
+many km of survey weighs more than a square with few, and an area's rate is total animals over total km, not a mean of
+square rates.
+
+## 6. Connecting each kind of data
+
+Each case below has an example connector in `docs/examples/`. To use one, copy it into `connectors/`, change
+`source.path` and the column names to match the data, and save. The running app picks it up within 30 seconds, or at
+once with *Check for new data now* on the Data tab.
+
+### 6.1 Environmental fields
+
+Monthly gridded fields (temperature, salinity, chlorophyll, wind, currents, depth) come from models and satellites,
+usually as NetCDF or GeoTIFF files. A connector reads tables, so the files are first converted with
+`scripts/grid_to_csv.R`. It crops each file to the region, averages it onto the app grid, dates each layer from the
+file's time stamp (or a `YYYY-MM` or `YYYY-MM-DD` date in the file name), averages layers that fall in the same month,
+and writes one row per cell and month:
+
+```
+Rscript scripts/grid_to_csv.R --var sst --layer thetao --out data/environment/sst.csv  /path/to/copernicus/*.nc
+Rscript scripts/grid_to_csv.R --var sss --layer so     --out data/environment/sss.csv  /path/to/copernicus/*.nc
+```
+
+`--layer` names the variable inside a multi-variable NetCDF file; `--var` names the column written. Each variable goes
+to its own file in one folder. The connector reads the folder and makes one `mean` layer per column
+(`docs/examples/environment_monthly_fields.yml`):
+
+```yaml
+source:
+  type: folder
+  path: /full/path/to/data/environment
+columns: {lat: lat, lon: lon, date: date}
+layers:
+  - {id: sst, label: Sea surface temperature, units: °C, stat: mean, value: sst, palette: inferno}
+  - {id: sss, label: Sea surface salinity, units: PSU, stat: mean, value: sss, palette: mako}
+```
+
+Rows from `sst.csv` have no `sss` value and are left out of the salinity layer, and the reverse, so the two files share
+one connector. New months are added by converting the new files into the same folder. A field already held as a table
+(one row per grid point and month, with longitude, latitude, date and value columns) needs no conversion.
+
+A static field such as depth is converted the same way with any one date inside the time axis; it then shows in that
+month only.
+
+### 6.2 Zooplankton and other samples
+
+Samples taken at stations (net tows, water samples, trawls) are tables with one row per sample, a position, a date,
+and one column per taxon or measurement. Each taxon becomes a `mean` layer: the mean over the samples in a square, area
+or month (`docs/examples/zooplankton_tows.yml`):
+
+```yaml
+layers:
+  - {id: calfin, label: Calanus finmarchicus, units: animals / 100 m³, stat: mean,
+     value: calanus_finmarchicus_100m3, log: true}
+  - {id: copepods, label: Calanus and Pseudocalanus together, units: animals / 100 m³, stat: mean,
+     value: [calanus_finmarchicus_100m3, pseudocalanus_100m3], log: true}
+  - {id: tows, label: Number of tows, units: tows, stat: count}
+```
+
+A list under `value` adds taxa together within each sample before averaging, which gives group totals. The `count`
+layer shows how many samples each average rests on; it is worth keeping for every sampled source, because most squares
+are visited only a few times. The data must hold one row per sample in wide form (one column per taxon). Data in long
+form (one row per sample and taxon) are filtered to one taxon per connector with `filter`, or reshaped to wide form
+before connecting.
+
+### 6.3 Whale surveys with effort
+
+A survey that records where observers looked (line transects from vessels or aircraft) supports rates: animals seen per
+distance or time on watch. The connector needs both in the same rows. The usual form is a segment table, one row per
+stretch of track on watch, with its midpoint, date, length and the animals seen on it
+(`docs/examples/whale_survey_segments.yml`):
+
+```yaml
+columns: {lat: mid_lat, lon: mid_lon, date: date}
+filter:
+  on_effort: [1]
+layers:
+  - {id: rate, label: Whales per 100 km, units: animals / 100 km, stat: ratio, value: n_whales, per: km, scale: 100}
+  - {id: effort, label: Survey effort, units: km on watch, stat: sum, value: km}
+```
+
+Segments of 10 km or less keep each segment within one or two cells. When effort (track) and sightings are kept in
+separate files, they are joined into one table first: one row per track segment and one row per sighting, with `km`
+set to 0 on sighting rows and `n_whales` set to 0 on track rows. Rows with an empty `km` or `n_whales` would be left
+out of the rate. Species are chosen by a column of counts per species or group (one layer each), or by `filter` on a
+species column with one connector per species group.
+
+Rates are not corrected for detection: they combine where animals are with how easily they are seen (platform, sea
+state). The effort layer shows where a rate rests on many km.
+
+### 6.4 Sightings without effort
+
+Opportunistic reports, whale-watch logs and citizen-science records have no effort. They are mapped as counts
+(`docs/examples/whale_sightings_only.yml`):
+
+```yaml
+columns: {lat: latitude, lon: longitude, date: sighting_date, date_format: "%m/%d/%Y"}
+filter:
+  species: [Humpback whale, Fin whale, North Atlantic right whale]
+layers:
+  - {id: reports, label: Sightings reported, units: sightings, stat: count}
+  - {id: animals, label: Animals reported, units: animals, stat: sum, value: group_size}
+```
+
+Counts without effort show where animals were reported, which follows where people were. They are not comparable
+between places as measures of abundance.
+
+### 6.5 Adding a source from the app
+
+The Data tab's *Add a data source* form connects a source without editing files. It takes an uploaded file (copied to
+`data/incoming/<id>/`, which then works as a watched folder), a file or folder path on the machine running the app, or
+a web address. It previews the columns, guesses the latitude, longitude and date columns, makes a `mean` layer for each
+value column chosen and, optionally, a `count` layer, shows the connector it will write, and on *Connect this source*
+writes `connectors/<id>.yml` and builds it. Ratios, sums, filters, date ranges and log scales are then set by editing
+that file.
+
+## 7. Keeping sources up to date
+
+| Step | Rule |
+|---|---|
+| Change detection | Files and folders: name, size and modification time of every input file. Web addresses: the server's ETag or Last-Modified header, else a new fetch every `refresh_minutes` |
+| In the app | Every 30 seconds the app rebuilds connectors whose data or connector file changed and reloads them, with a notification. *Check for new data now* on the Data tab runs the same check at once |
+| Outside the app | `Rscript scripts/refresh_sources.R` rebuilds changed sources; `--force` rebuilds all; `--watch 60` keeps checking every 60 seconds. Suitable for a scheduled task |
+| Failures | A source that fails to build keeps its last good layers and shows *Error* with the reason in the Data tab's Connected sources table |
+| Removal | Deleting a connector file removes its layers at the next refresh |
+
+A folder source is the simplest way to grow a data set: each new file dropped into the folder is read with the others
+at the next check.
+
+## 8. Sharing the app
+
+The app runs R on a server: it cannot be hosted as a static web page (for example GitHub Pages). Options:
+
+| Option | Access | Notes |
+|---|---|---|
+| Each user runs it on their own computer | Whoever has the folder | Simplest. Data stay on that computer |
+| An institutional Posit Connect or Shiny Server | Institutional login | Ask the institution's IT or research computing group |
+| shinyapps.io (Posit) | Password-protected apps need a paid plan | Files written on the server (connectors added from the form) do not persist between restarts; connect sources by editing `connectors/` before deploying |
+| A small virtual server running Shiny Server behind a password | Password set by the administrator | Full control; needs upkeep |
+
+Private sources (`access: private`) are marked in the app and in reports, but the app does not restrict who sees them:
+anyone who can open the app sees every layer. Private data belong only on a machine or server that every user is
+entitled to see them on.
+
+### 8.1 Keeping the copy in a git repository
+
+The copy can be kept in a private git repository (for example on GitHub) and cloned by each user. The repository then
+holds the code, the region settings, the guide and the connector files; it holds no data. The copy's `.gitignore`
+excludes:
+
+| Excluded | Reason |
+|---|---|
+| `app/data/` (except `.keep`) | Built layers, rebuilt from the connectors on each machine |
+| `data/` at the top of the copy | Converter output (Section 6.1) and files uploaded from the form (Section 6.5) |
+| `.csv`, `.tsv`, `.txt`, `.xlsx`, `.xls`, `.nc`, `.nc4`, `.tif`, `.tiff`, `.rds`, `.RData`, `.parquet` anywhere | Data files placed elsewhere in the copy by mistake |
+
+Data files are kept outside the copy or under `data/`, and connectors point at them by full path. Connector files are
+committed. A `path` in a connector is valid only on the machine it names, so each user either keeps data at the same
+path or edits the `path` field locally. A user whose data must not be seen by other users of the repository keeps that
+connector uncommitted (`git update-index --skip-worktree connectors/<id>.yml`) or outside the repository.
+
+`git status` is checked before each commit: no data file is listed. GitHub refuses files over 100 MB, which most
+NetCDF collections exceed. Updates to the app are taken with `git pull`; data and built layers are not touched by it.
+Local edits to `app/app.R` can conflict with updates.
+
+## 9. Troubleshooting
+
+| Symptom | Cause | Correction |
+|---|---|---|
+| The app stops at start with *No grid* | `config/region.yml` is missing or unreadable | Restore it from the copy; check the indentation of `bounds` |
+| A source shows *Error: column not found* | A column name in the connector does not match the file's header | Copy the header exactly, including capitals |
+| *dates in column could not be read* | Dates are in an unusual form | Set `columns.date_format`, e.g. `"%d/%m/%Y"` or `"%d-%b-%y"` |
+| Few rows placed on the map | Records outside the bounds or time axis, longitudes east-positive in the west, or rows removed by `filter` or `dates` | Check longitudes are negative west of Greenwich; widen `bounds` or `months` |
+| A layer is blank in the chosen window | No records in those years and months | The time window panel states how many months have data for the layer |
+| Layers in the wrong place after changing the region | Built layers hold the old grid's cell numbers | Restart the app and run `Rscript scripts/refresh_sources.R --force` |
+| `grid_to_csv.R` reports *no date* | The file has no time stamp and no date in its name | Rename files to include `YYYY-MM` |
+
+## 10. Limitations
+
+1. Values are monthly. Records are credited to their calendar month; finer timing is not kept.
+2. Each record is credited to the single cell holding its position. A long survey segment or tow is not split between
+   the cells it crosses.
+3. Connectors read tables only. Gridded files are converted first (Section 6.1).
+4. A `ratio` needs its numerator and denominator in the same rows (Section 6.3); rates across two sources are not
+   computed.
+5. There is no land mask; cells over land are empty rather than hidden.
+6. The app has no user accounts. Access to the app is access to every connected source.
+
+## 11. Verification performed
+
+The copy was written with `scripts/make_template.sh` and checked on 2026-12-07:
+
+| Test | Result |
+|---|---|
+| The copy contains no `.rds`, `.csv`, `.tsv`, `.nc` or `.xlsx` files | Passed (the script refuses to write the zip otherwise) |
+| The app starts with no sources and no built data | Passed: *No data connected yet* shown on Explore and Compare; no errors in the server log |
+| Survey-specific panels, tabs and tour steps of the original app are absent | Passed: no marine mammal or zooplankton options, no sightings tabs; the tour skips its two survey steps |
+| `grid_to_csv.R` on six monthly Copernicus GLORYS12 files (January to June 2024) | 12,468 cell-months written; values agree with the original app's own build to within 0.0001 °C on the 12,144 cells both hold |
+| The four example connectors, built from the converted fields and from made-up test files | All built; every layer drawn on the map, Over time, Seasonal cycle, Layers & areas, Relationship and Area profiles without errors |
+| Whole-map figures against figures computed directly from the files | Whales per 100 km 7.89, effort 1,242 km, 29 sightings reported, 60 animals, mean temperature 6.89 °C: all equal |
+| A source added through the Data tab's form | Connector written and built; its layers appeared in the layer list |
+
+## 12. Planned work
+
+1. Read NetCDF and GeoTIFF files directly in a connector, without the conversion step.
+2. A land mask from the region's bathymetry, so squares over land are not drawn.
+3. Rates whose numerator and denominator come from two sources (sightings and effort kept apart).
+
+## 13. References
+
+1. Hijmans, R. J. terra: Spatial Data Analysis. R package. https://rspatial.github.io/terra/
+2. Chang, W. et al. shiny: Web Application Framework for R. R package. https://shiny.posit.co/
+3. Copernicus Marine Service. Global Ocean Physics Reanalysis (GLOBAL_MULTIYEAR_PHY_001_030).
+   https://doi.org/10.48670/moi-00021

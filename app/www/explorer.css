@@ -1,0 +1,219 @@
+/* Sea data explorer: time window controls, the area toolbar of the Compare map, and the two working tabs. */
+
+/* ---- Shared sidebar: hidden on Data and How to use ---- */
+body.no-sidebar .bslib-page-navbar > .bslib-sidebar-layout > .sidebar,
+body.no-sidebar .bslib-page-navbar > .bslib-sidebar-layout > .collapse-toggle,
+body.no-sidebar .bslib-sidebar-layout > .sidebar,
+body.no-sidebar .bslib-sidebar-layout > .collapse-toggle {display: none !important;}
+body.no-sidebar .bslib-sidebar-layout {--_sidebar-width: 0px !important; grid-template-columns: 0 minmax(0, 1fr) !important;}
+
+/* ---- Time window ---- */
+.when-summary {background: linear-gradient(90deg, rgba(70,51,126,0.09), rgba(31,161,135,0.07)); border-left: 4px solid #277F8E;
+               border-radius: 8px; padding: 0.45rem 0.7rem; margin-bottom: 0.7rem;}
+.when-summary.when-empty {border-left-color: #B3261E; background: #fbeceb;}
+.when-big {font-size: 1.05rem; color: #1d1b2e;} .when-big b {color: #440154;}
+.when-small {font-size: 0.78rem; color: #6b6880;}
+.when-label {font-weight: 600; font-size: 0.85rem; margin-bottom: 0.25rem; display: flex; justify-content: space-between; align-items: baseline;}
+.when-tip {font-weight: 400; font-size: 0.72rem; color: #8a879c;}
+.ystrip-wrap {margin-bottom: -0.4rem;}
+.ystrip {display: flex; align-items: flex-end; gap: 2px; height: 28px; padding: 0 2px;}
+.ystrip .yb {flex: 1; background: #cfcde0; border-radius: 2px 2px 0 0; cursor: pointer; transition: background 0.15s;}
+.ystrip .yb.on {background: #365C8D;}
+.ystrip .yb.none {background: #ececf2;}
+.ystrip .yb:hover {background: #1FA187;}
+.ystrip-axis {display: flex; justify-content: space-between; font-size: 0.7rem; color: #8a879c; padding: 0 2px;}
+.chip-row {display: flex; flex-wrap: wrap; gap: 0.3rem; margin: 0.1rem 0 0.5rem;}
+.chip {border: 1px solid #d9d7e6; background: #fff; color: #46337E; border-radius: 999px; padding: 0.1rem 0.65rem;
+       font-size: 0.78rem; font-weight: 500; line-height: 1.5;}
+.chip:hover {border-color: #365C8D; background: #f1f0f8;}
+.chip.on {background: #365C8D; border-color: #365C8D; color: #fff;}
+/* Months as toggle buttons: the checkboxes stay (so the input is an ordinary checkbox group) but are hidden. */
+#months .shiny-options-group {display: grid; grid-template-columns: repeat(6, 1fr); gap: 0.25rem;}
+#months .checkbox-inline, #months .form-check-inline, #months label {margin: 0 !important; padding: 0 !important; display: block;}
+#months input[type="checkbox"] {position: absolute; opacity: 0; pointer-events: none;}
+#months input + span {display: block; text-align: center; border: 1px solid #d9d7e6; border-radius: 6px; padding: 0.2rem 0;
+                      font-size: 0.78rem; color: #6b6880; background: #fff; cursor: pointer; user-select: none;}
+#months input:checked + span {background: #277F8E; border-color: #277F8E; color: #fff; font-weight: 600;}
+#months input:focus-visible + span {outline: 2px solid #FDE725; outline-offset: 1px;}
+#months span:hover {border-color: #277F8E;}
+
+/* ---- Map cards ---- */
+.map-tip {font-size: 0.8rem; color: #6b6880; padding: 0.4rem 0.9rem; border-bottom: 1px solid #ececf2; background: #fbfbfd;}
+.map-tip .tip-key {font-weight: 700; color: #46337E; margin-right: 0.25rem;}
+.map-tip .tip-sep {margin: 0 0.5rem; color: #c4c2d4;}
+.step-no {display: inline-flex; align-items: center; justify-content: center; width: 1.45rem; height: 1.45rem; border-radius: 50%;
+          background: linear-gradient(135deg, #46337E, #1FA187); color: #fff; font-size: 0.8rem; font-weight: 700; margin-right: 0.5rem;}
+.step-head {font-weight: 600; display: flex; align-items: center; margin-bottom: -0.4rem;}
+
+/* ---- Area toolbar (Compare map) ---- */
+.area-bar {display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.6rem;
+           padding: 0.55rem 0.9rem; border-bottom: 1px solid #ececf2;}
+.area-chips {display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap;}
+.bar-label {font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: #8a879c; margin-right: 0.15rem;}
+.area-chip {display: inline-flex; align-items: center; gap: 0.4rem; border: 2px dashed var(--c); background: #fff; color: #1d1b2e;
+            border-radius: 999px; padding: 0.12rem 0.7rem 0.12rem 0.2rem; font-size: 0.8rem; cursor: pointer; transition: all 0.15s;}
+.area-chip.marked {border-style: solid;}
+.area-chip .chip-k {display: inline-flex; align-items: center; justify-content: center; width: 1.35rem; height: 1.35rem; border-radius: 50%;
+                    background: var(--c); color: var(--ink); font-weight: 700; font-size: 0.78rem;}
+.area-chip .chip-name {max-width: 9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #6b6880;}
+.area-chip.marked .chip-name {color: #1d1b2e; font-weight: 500;}
+.area-chip.on {background: var(--c); box-shadow: 0 0 0 3px rgba(253,231,37,0.9); border-style: solid;}
+.area-chip.on .chip-name {color: var(--ink); font-weight: 600;}
+.area-chip.on .chip-k {background: #fff; color: var(--c);}
+.area-chip:hover {transform: translateY(-1px); box-shadow: 0 2px 6px rgba(29,27,46,0.15);}
+.area-tools {display: inline-flex; border: 1px solid #d9d7e6; border-radius: 8px; overflow: hidden;}
+.area-tools .tool {border: none; background: #fff; color: #46337E; padding: 0.25rem 0.75rem; font-size: 0.8rem; font-weight: 500;
+                   border-right: 1px solid #d9d7e6;}
+.area-tools .tool:last-child {border-right: none;}
+.area-tools .tool:hover {background: #f1f0f8;}
+.area-tools .tool.on {background: #46337E; color: #fff;}
+.tool-icon {margin-right: 0.3rem;}
+.area-tools .tool-reset {color: #B3261E; border-left: 1px solid #d9d7e6;}
+.area-tools .tool-reset:hover:not(:disabled) {background: #fbeceb;}
+.area-tools .tool-reset:disabled {color: #c4c2d4; cursor: default;}
+.area-hint {font-size: 0.85rem; padding: 0.45rem 0.9rem; background: #fffbe0; border-bottom: 1px solid #f1e9a8; display: flex;
+            align-items: center; flex-wrap: wrap; gap: 0.25rem;}
+.area-hint.t-erase {background: #fbeceb; border-bottom-color: #f0c9c6;}
+.area-hint.t-off {background: #f4f4f8; border-bottom-color: #ececf2;}
+.hint-chip {border-radius: 999px; padding: 0 0.55rem; font-weight: 600; font-size: 0.8rem; margin: 0 0.1rem;}
+.next-area {margin-left: auto; border: 1px solid var(--c); color: var(--c); background: #fff; border-radius: 999px; font-weight: 600;
+            padding: 0.05rem 0.7rem; font-size: 0.8rem;}
+.next-area:hover {background: var(--c); color: #fff;}
+.area-foot {padding: 0.5rem 0.9rem 0.1rem; border-top: 1px solid #ececf2; background: #fbfbfd;}
+.area-foot .form-group {margin-bottom: 0.4rem;}
+.leaflet-container.areas-drawing {cursor: crosshair !important;}
+.leaflet-container.areas-drawing .leaflet-interactive {cursor: crosshair !important;}
+.leaflet-container.areas-erase, .leaflet-container.areas-erase .leaflet-interactive {cursor: not-allowed !important;}
+
+/* ---- Periods and results (Compare) ---- */
+.period-a {display: flex; gap: 0.5rem; align-items: flex-start; margin-bottom: 0.7rem; font-size: 0.9rem;}
+.period-chip {display: inline-flex; align-items: center; justify-content: center; min-width: 1.4rem; height: 1.4rem; border-radius: 5px;
+              font-weight: 700; font-size: 0.78rem; margin-right: 0.4rem; color: #fff;}
+.period-chip.pa {background: #365C8D;} .period-chip.pb {background: #1FA187;}
+.when-card .form-group {margin-bottom: 0.6rem;}
+.when-card .card-body {padding-bottom: 0.3rem;}
+.vb-grid {display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem;}
+.vb-grid .bslib-value-box {margin-bottom: 0 !important;}
+.vb-grid .bslib-value-box .value-box-value {font-size: 1.1rem;}
+.vb-pick {cursor: pointer;}
+.vb-pick:hover .bslib-value-box {box-shadow: 0 0 0 3px rgba(253,231,37,0.9), 0 4px 14px rgba(29,27,46,0.12);}
+
+/* ---- Layers & areas ---- */
+.ml-tbl td, .ml-tbl th {padding: 0.25rem 0.5rem;}
+.ml-tbl .dot {display: inline-block; width: 0.7rem; height: 0.7rem; border-radius: 50%; margin-right: 0.35rem; vertical-align: -1px;}
+
+/* ---- Report ---- */
+.add-report {margin-top: 0.4rem;}
+.rep-count:not(:empty) {display: inline-block; margin-left: 0.35rem; background: #FDE725; color: #1d1b2e; border-radius: 999px;
+                        padding: 0 0.45rem; font-size: 0.72rem; font-weight: 700; line-height: 1.4;}
+.rep-empty {background: #fff; border: 2px dashed #d9d7e6; border-radius: 12px; padding: 1.5rem; text-align: center; color: #6b6880;}
+.rep-item .card-body {padding-top: 0.6rem;}
+.rep-no {display: inline-flex; align-items: center; justify-content: center; width: 1.4rem; height: 1.4rem; border-radius: 50%;
+         background: #46337E; color: #fff; font-size: 0.75rem; margin-right: 0.5rem;}
+.rep-img {max-width: 100%; border: 1px solid #ececf2; border-radius: 6px; margin-bottom: 0.5rem;}
+
+/* ---- Named places (one-click areas) ---- */
+.place-row {display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem; padding: 0.45rem 0.9rem 0.5rem; border-bottom: 1px solid #ececf2;
+            background: #fbfbfd;}
+.place-lead {font-size: 0.78rem; color: #6b6880; margin-right: 0.2rem;}
+.place-lead b {color: var(--c);}
+.place-chip {display: inline-flex; align-items: center; gap: 0.3rem; border: 1px solid #d9d7e6; background: #fff; color: #1d1b2e;
+             border-radius: 999px; padding: 0.08rem 0.65rem; font-size: 0.78rem; line-height: 1.5; transition: all 0.12s;}
+.place-chip::before {content: "📍"; font-size: 0.7rem;}
+.place-chip:hover {border-color: var(--c); background: var(--c); color: var(--ink);}
+.place-chip.used {border-color: var(--o); border-width: 2px;}
+.place-chip.used::before {content: none;}
+.place-chip.on {background: var(--c); color: var(--ink); border-color: var(--c);}
+.place-owner {display: inline-flex; align-items: center; justify-content: center; width: 1.1rem; height: 1.1rem; border-radius: 50%;
+              background: var(--o); color: #fff; font-size: 0.65rem; font-weight: 700;}
+
+/* ---- Step 3: compact results ---- */
+.results-card .card-body {padding: 0.5rem 0.8rem 0.6rem;}
+.res-head {font-size: 0.8rem; font-weight: 600; margin-bottom: 0.3rem;}
+.res-row {display: grid; grid-template-columns: 1.4rem minmax(0, 1fr) 46px auto; grid-template-areas: "k name bar val" ". diff diff diff";
+          align-items: center; column-gap: 0.45rem; width: 100%; padding: 0.22rem 0.1rem; border: none; background: none;
+          border-bottom: 1px solid #f0eff5; text-align: left; font-size: 0.85rem;}
+.res-row:last-of-type {border-bottom: none;}
+.res-k {grid-area: k; display: inline-flex; align-items: center; justify-content: center; width: 1.3rem; height: 1.3rem; border-radius: 50%;
+        background: var(--c); color: #fff; font-weight: 700; font-size: 0.72rem;}
+.res-name {grid-area: name; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.2;}
+.res-bar {grid-area: bar; position: relative; height: 8px; background: #f0eff5; border-radius: 4px;}
+.res-bar span {position: absolute; top: 0; bottom: 0; background: var(--c); border-radius: 4px;}
+.res-val {grid-area: val; font-weight: 700; white-space: nowrap; text-align: right;}
+.res-diff {grid-area: diff; font-size: 0.72rem; color: #6b6880; text-align: right; line-height: 1;}
+.res-diff:empty {display: none;}
+.res-empty {grid-template-columns: 1.4rem 1fr auto; grid-template-areas: "k name val"; color: #8a879c; cursor: pointer;}
+.res-empty .res-k {background: #fff; border: 2px dashed var(--c); color: var(--c);}
+.res-empty .res-mark {font-size: 0.75rem; color: var(--c); font-weight: 600;}
+.res-empty:hover {background: #f7f6fb;}
+.res-cmp {display: flex; align-items: baseline; gap: 0.45rem; margin-top: 0.4rem; padding: 0.35rem 0.55rem; border-radius: 8px;
+          background: linear-gradient(90deg, rgba(70,51,126,0.08), rgba(31,161,135,0.06)); font-size: 0.85rem;}
+.res-cmp-label {font-size: 0.68rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: #8a879c;}
+.res-cmp-val {font-weight: 700; color: #440154;}
+
+/* ---- Area name ---- */
+.name-row {display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; padding: 0.45rem 0.9rem; border-bottom: 1px solid #ececf2;}
+.name-row .form-group {margin: 0;}
+.name-label {display: inline-flex; align-items: center; gap: 0.35rem; font-weight: 600; font-size: 0.85rem; margin: 0;}
+.name-k {display: inline-flex; align-items: center; justify-content: center; width: 1.35rem; height: 1.35rem; border-radius: 50%;
+         background: var(--c); color: var(--ink); font-size: 0.75rem;}
+#area_name {border: 2px solid #d9d7e6; border-radius: 8px; font-weight: 500;}
+#area_name:focus {border-color: #365C8D; box-shadow: 0 0 0 3px rgba(253,231,37,0.6);}
+.name-tip {font-size: 0.75rem; color: #8a879c;}
+
+/* ---- Compare: the question and its answer ---- */
+.ask {display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.5rem; padding: 0.6rem 0.8rem; background: #f7f6fb;
+      border: 1px solid #ececf2; border-radius: 10px; margin-bottom: 0.7rem;}
+.ask .form-group {margin: 0;}
+.ask-w {font-weight: 600; color: #46337E;}
+.cmp-answer {border-left: 4px solid #277F8E; background: linear-gradient(90deg, rgba(70,51,126,0.07), rgba(31,161,135,0.04));
+             border-radius: 8px; padding: 0.5rem 0.9rem; margin-bottom: 0.7rem;}
+.cmp-answer-head {font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: #8a879c;}
+.cmp-answer ul {margin: 0.2rem 0 0.2rem; padding-left: 1.1rem; font-size: 0.95rem;}
+.cmp-tbl {font-size: 0.85rem;}
+.cmp-tbl td.num, .cmp-tbl th:nth-child(n+3) {text-align: right; white-space: nowrap;}
+.cmp-tbl .dot {display: inline-block; width: 0.7rem; height: 0.7rem; border-radius: 50%; margin-right: 0.4rem; vertical-align: -1px;}
+.cmp-tbl .ref-row td {background: #fffbe0;}
+.ref-tag {font-size: 0.7rem; font-weight: 700; text-transform: uppercase; color: #8a6d00;}
+.rep-lines {font-size: 0.9rem; margin-bottom: 0.4rem;}
+
+/* ---- Compare map: controls in a panel beside the map ---- */
+.where-card > .card-body {padding: 0 !important;}
+.where-grid {display: grid; grid-template-columns: 250px minmax(0, 1fr);}
+.where-panel {padding: 0.6rem 0.7rem; border-right: 1px solid #ececf2; background: #fbfbfd; max-height: 600px; overflow-y: auto;}
+.panel-label {display: flex; align-items: center; gap: 0.35rem; font-size: 0.72rem; font-weight: 700; text-transform: uppercase;
+              letter-spacing: 0.05em; color: #6b6880; margin: 0.55rem 0 0.3rem;}
+.panel-label:first-child {margin-top: 0;}
+.panel-no {display: inline-flex; align-items: center; justify-content: center; width: 1.1rem; height: 1.1rem; border-radius: 50%;
+           background: #46337E; color: #fff; font-size: 0.65rem;}
+.where-panel .area-chips {flex-direction: column; align-items: stretch; gap: 0.3rem;}
+.where-panel .area-chip {width: 100%;}
+.where-panel .area-chip .chip-name {max-width: none; flex: 1; text-align: left;}
+.where-panel .area-tools {display: grid; grid-template-columns: 1fr 1fr; width: 100%;}
+.where-panel .area-tools .tool {border-bottom: 1px solid #d9d7e6; padding: 0.3rem 0.4rem;}
+.where-panel .area-tools .tool:nth-child(2n) {border-right: none;}
+.where-panel .area-tools .tool:nth-child(n+3) {border-bottom: none;}
+.where-panel .area-tools .tool-reset {border-left: none;}
+.where-panel .place-row {padding: 0.5rem 0 0; border: none; background: none; gap: 0.25rem;}
+.where-panel .place-lead {font-size: 0.75rem; margin-bottom: 0.1rem; width: 100%;}
+.where-panel .place-chip {font-size: 0.72rem; padding: 0.02rem 0.5rem;}
+.where-panel .name-row {padding: 0; border: none; flex-wrap: nowrap; gap: 0.35rem;}
+.where-panel .name-label {font-size: 0; gap: 0;}            /* the coloured letter only; the panel label says what it is */
+.where-panel .name-k {font-size: 0.75rem;}
+.where-map {position: relative;}
+.where-map .area-hint {position: absolute; top: 10px; left: 56px; right: 12px; z-index: 800; border: 1px solid #f1e9a8; border-radius: 8px;
+                       box-shadow: 0 2px 8px rgba(29,27,46,0.15); font-size: 0.8rem; padding: 0.3rem 0.7rem;}
+.where-map .area-hint.t-erase {border-color: #f0c9c6;} .where-map .area-hint.t-off {border-color: #ececf2; background: rgba(255,255,255,0.95);}
+.where-map .leaflet-container {border-radius: 0 0 0.6rem 0;}
+@media (max-width: 900px) { .where-grid {grid-template-columns: 1fr;} .where-panel {max-height: none; border-right: none;} }
+
+/* ---- Compare steps ---- */
+#csteps {margin-bottom: 0.6rem; gap: 0.4rem;}
+#csteps .nav-link {font-weight: 600; display: inline-flex; align-items: center; gap: 0.35rem;}
+#csteps .nav-link .step-no {margin-right: 0;}
+.panel-more {margin-top: 0.5rem; border: 1px solid #ececf2; border-radius: 8px; background: #fff; padding: 0.3rem 0.5rem;}
+.panel-more > summary {font-size: 0.82rem; font-weight: 600; color: #46337E; cursor: pointer;}
+.panel-more[open] > summary {margin-bottom: 0.35rem;}
+.hs-box {border-color: #f1d9a8; background: #fffaf0;}
+.hs-box .form-group {margin-bottom: 0.4rem;} .hs-box label {font-size: 0.75rem;}
+.where-panel .panel-label {text-transform: none; letter-spacing: 0; font-size: 0.75rem;}

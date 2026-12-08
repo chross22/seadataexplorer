@@ -1,0 +1,33 @@
+# Example connector: a line-transect survey as effort segments (one row per segment of track on watch, with its length
+# and the animals seen on it). Copy to connectors/, then edit the path and column names.
+# Guide: docs/01-setup-and-data-sources.md, Section 6.3.
+id: whale_survey
+name: Whale survey
+short: Whale survey
+provider: Your program
+what: Vessel survey effort segments with large-whale sightings
+access: private
+use: Private; internal use only
+source:
+  type: file
+  path: /path/to/survey_segments.csv
+columns:
+  lat: mid_lat                      # segment midpoint
+  lon: mid_lon
+  date: date
+filter:
+  on_effort: [1]                    # keep only segments on watch
+layers:
+  - id: rate
+    label: Whales per 100 km
+    units: animals / 100 km
+    stat: ratio                     # 100 x total animals / total km, pooled over squares, areas and months
+    value: n_whales
+    per: km
+    scale: 100
+    palette: plasma
+  - id: effort
+    label: Survey effort
+    units: km on watch
+    stat: sum
+    value: km

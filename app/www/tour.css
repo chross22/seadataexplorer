@@ -1,0 +1,21 @@
+/* Guided tour (tour.js): a spotlight cut out of a dimmed page, and a card beside it. Viridis accents. */
+.tour-spot {position: fixed; z-index: 2000; pointer-events: none; display: none; border-radius: 10px;
+            box-shadow: 0 0 0 4px #FDE725, 0 0 0 9999px rgba(29, 27, 46, 0.55); transition: all 0.25s ease;}
+.tour-card {position: fixed; z-index: 2001; display: none; background: #fff; color: #1d1b2e; border-radius: 12px;
+            padding: 0.9rem 1rem 0.7rem; box-shadow: 0 10px 30px rgba(29, 27, 46, 0.35); transition: top 0.25s ease, left 0.25s ease;}
+.tour-shield {position: fixed; z-index: 1999; display: none;}
+.tour-on .tour-spot, .tour-on .tour-card, .tour-on .tour-shield {display: block;}
+.tour-card h6 {font-weight: 700; color: #440154; margin: 0.35rem 0 0.4rem;}
+.tour-card p {font-size: 0.88rem; line-height: 1.45; margin-bottom: 0.6rem;}
+.tour-btns {display: flex; gap: 0.4rem; align-items: center;}
+.tour-btns .tour-skip {padding-left: 0; color: #6b6880;}
+.tour-progress {display: flex; gap: 3px;}
+.tour-progress span {flex: 1; height: 4px; border-radius: 2px; background: #e4e3ee;}
+.tour-progress span.on {background: linear-gradient(90deg, #46337E, #1FA187);}
+.tour-welcome {position: fixed; right: 20px; bottom: 20px; z-index: 1500; display: flex; align-items: center; gap: 0.7rem;
+               max-width: 440px; background: #fff; border-radius: 12px; padding: 0.7rem 0.9rem;
+               box-shadow: 0 8px 26px rgba(29, 27, 46, 0.3); border-left: 5px solid #1FA187; font-size: 0.88rem;}
+.tour-welcome img {height: 30px;}
+.tour-welcome .btn {white-space: nowrap;}
+.navbar .tour-start {border: 1px solid rgba(255, 255, 255, 0.6); color: #fff; border-radius: 999px; padding: 0.15rem 0.8rem; font-size: 0.85rem;}
+.navbar .tour-start:hover {background: rgba(255, 255, 255, 0.15); color: #fff;}

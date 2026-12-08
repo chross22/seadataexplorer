@@ -1,0 +1,30 @@
+# Example connector: sightings with no effort record (opportunistic or citizen-science reports). Without effort the
+# map shows where animals were reported, not where they are more common. Copy to connectors/, then edit.
+# Guide: docs/01-setup-and-data-sources.md, Section 6.4.
+id: whale_sightings
+name: Whale sightings (reports)
+short: Whale reports
+provider: Your program
+what: Reported sightings, no survey effort
+access: private
+use: Private; internal use only
+source:
+  type: file
+  path: /path/to/sightings.csv
+columns:
+  lat: latitude
+  lon: longitude
+  date: sighting_date
+  date_format: "%m/%d/%Y"           # only needed when dates are not in a common form
+filter:
+  species: [Humpback whale, Fin whale, North Atlantic right whale]
+layers:
+  - id: reports
+    label: Sightings reported
+    units: sightings
+    stat: count
+  - id: animals
+    label: Animals reported
+    units: animals
+    stat: sum
+    value: group_size

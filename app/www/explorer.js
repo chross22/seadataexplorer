@@ -1,0 +1,151 @@
+// Sea data explorer: drawing areas on the Compare map, clickable value boxes, and the shared sidebar.
+//
+// Marking areas. The server sends `areas_cfg` (the area being marked, its colour, the tool, and the square grid:
+// west edge, north edge, square size in degrees, and the ids of squares that hold ocean). With the Draw or Erase tool
+// the map stops panning; pressing and dragging draws a box that snaps to whole squares, and releasing sends the box's
+// square range as input$area_box. A click without a drag sends one square, which the server toggles. Hovering shows
+// the square the next click will mark. With the Move map tool the map pans as usual.
+(function () {
+  "use strict";
+  let cfg = null, map = null, drag = null, box = null, hover = null;
+  const set = (id, v) => window.Shiny && Shiny.setInputValue(id, v, { priority: "event" });
+
+  function snap(ll) {
+    return { bc: Math.floor((ll.lng - cfg.xmin) / cfg.step), br: Math.floor((cfg.ymax - ll.lat) / cfg.step) };
+  }
+  function bounds(a, b) {
+    const bc1 = Math.min(a.bc, b.bc), bc2 = Math.max(a.bc, b.bc), br1 = Math.min(a.br, b.br), br2 = Math.max(a.br, b.br);
+    return { bc1, bc2, br1, br2,
+             ll: [[cfg.ymax - (br2 + 1) * cfg.step, cfg.xmin + bc1 * cfg.step], [cfg.ymax - br1 * cfg.step, cfg.xmin + (bc2 + 1) * cfg.step]] };
+  }
+  const drawing = () => cfg && map && (cfg.tool === "draw" || cfg.tool === "erase");
+  const colour = () => (cfg.tool === "erase" ? "#B3261E" : cfg.col);
+  const isOcean = (s) => cfg.oceanSet.has(s.br * 1000 + s.bc);
+
+  function apply() {
+    if (!map || !cfg) return;
+    const c = map.getContainer();
+    if (drawing()) { map.dragging.disable(); c.classList.add("areas-drawing"); }
+    else { map.dragging.enable(); c.classList.remove("areas-drawing"); clearHover(); }
+    c.classList.toggle("areas-erase", cfg.tool === "erase");
+    if (hover) hover.setStyle({ color: colour() });
+  }
+  function clearHover() { if (hover) { hover.remove(); hover = null; } }
+
+  function down(e) {
+    if (!drawing() || e.originalEvent.button !== 0) return;
+    if (e.sourceTarget instanceof L.CircleMarker) return;   // a sighting dot: let it pin
+    const s = snap(e.latlng);
+    drag = { a: s, b: s, x: e.containerPoint.x, y: e.containerPoint.y, moved: false };
+    clearHover();
+    box = L.rectangle(bounds(s, s).ll, { color: colour(), weight: 2.5, dashArray: "6 4", fillColor: colour(),
+                                          fillOpacity: 0.18, interactive: false }).addTo(map);
+    e.originalEvent.preventDefault();
+  }
+  function move(e) {
+    if (!drawing()) return;
+    const s = snap(e.latlng);
+    if (drag) {
+      if (Math.abs(e.containerPoint.x - drag.x) + Math.abs(e.containerPoint.y - drag.y) > 6) drag.moved = true;
+      drag.b = s; box.setBounds(bounds(drag.a, s).ll);
+      return;
+    }
+    if (!isOcean(s)) { clearHover(); return; }
+    const ll = bounds(s, s).ll;
+    if (hover) hover.setBounds(ll);
+    else hover = L.rectangle(ll, { color: colour(), weight: 2, fill: false, interactive: false }).addTo(map);
+  }
+  function up() {
+    if (!drag) return;
+    const b = bounds(drag.a, drag.b);
+    set("area_box", { op: cfg.tool, click: !drag.moved, bc1: b.bc1, bc2: b.bc2, br1: b.br1, br2: b.br2 });
+    if (box) { box.remove(); box = null; }
+    drag = null;
+  }
+
+  function attach() {
+    const w = window.HTMLWidgets && HTMLWidgets.find("#cmap");
+    const m = w && w.getMap && w.getMap();
+    if (!m || m === map) return;
+    map = m;
+    map.on("mousedown", down); map.on("mousemove", move); map.on("mouseout", () => { if (!drag) clearHover(); });
+    document.addEventListener("mouseup", up);
+    apply();
+  }
+  setInterval(attach, 700);
+
+  document.addEventListener("DOMContentLoaded", () => {
+    if (!window.Shiny) return;
+    Shiny.addCustomMessageHandler("areas_cfg", (m) => {
+      cfg = m; cfg.oceanSet = new Set([].concat(m.ocean)); attach(); apply();
+    });
+  });
+
+  // Hovering a named place outlines it on the Compare map before it is clicked.
+  let placePreview = null;
+  document.addEventListener("mouseover", (e) => {
+    const c = e.target.closest(".place-chip[data-bbox]");
+    if (!c || !map || !cfg) return;
+    const [x1, x2, y1, y2] = c.dataset.bbox.split(",").map(Number);
+    if (placePreview) placePreview.remove();
+    placePreview = L.rectangle([[y1, x1], [y2, x2]], { color: cfg.col, weight: 3, dashArray: "6 4", fillColor: cfg.col,
+                                                       fillOpacity: 0.12, interactive: false }).addTo(map);
+  });
+  document.addEventListener("mouseout", (e) => {
+    const c = e.target.closest(".place-chip[data-bbox]");
+    if (c && !c.contains(e.relatedTarget) && placePreview) { placePreview.remove(); placePreview = null; }
+  });
+  document.addEventListener("click", (e) => {
+    if (e.target.closest(".place-chip") && placePreview) { placePreview.remove(); placePreview = null; }
+  });
+
+  // An area value box that is not marked yet picks that area, opens the Draw tool and brings the map into view.
+  document.addEventListener("click", (e) => {
+    const vb = e.target.closest(".vb-pick");
+    if (!vb) return;
+    set("area_pick", vb.dataset.k);
+    const mc = document.querySelector(".where-card");
+    if (mc) mc.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+
+  // "＋ Add chart to report": a PNG picture of the chart (Plotly's own export, without the toolbar) is sent to the
+  // server, which adds it to the report with a caption written from the chart's settings.
+  document.addEventListener("click", async (e) => {
+    const b = e.target.closest(".add-report");
+    if (!b) return;
+    const gd = document.getElementById(b.dataset.plot);
+    if (!gd || !gd.data || !window.Plotly) { set("report_add", { plot: b.dataset.plot, img: "" }); return; }
+    const w = Math.max(gd.offsetWidth, 600), h = Math.max(gd.offsetHeight, 300);
+    b.disabled = true;
+    try {
+      const img = await Plotly.toImage(gd, { format: "png", width: 1000, height: Math.round(1000 * h / w), scale: 2 });
+      set("report_add", { plot: b.dataset.plot, img: img });
+      b.textContent = "✓ Added"; setTimeout(() => { b.textContent = "＋ Add chart to report"; }, 1500);
+    } finally { b.disabled = false; }
+  });
+
+  // "Print or save as PDF": the report page is printed from a hidden frame, so the app itself is not printed.
+  document.addEventListener("DOMContentLoaded", () => {
+    if (!window.Shiny) return;
+    Shiny.addCustomMessageHandler("report_print", (html) => {
+      let f = document.getElementById("report-frame");
+      if (f) f.remove();
+      f = document.createElement("iframe"); f.id = "report-frame";
+      f.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;";
+      f.onload = () => { setTimeout(() => { f.contentWindow.focus(); f.contentWindow.print(); }, 300); };
+      document.body.appendChild(f);
+      f.srcdoc = html;
+    });
+  });
+
+  // The sidebar (layer and time window) serves Explore and Compare; it is hidden on the Report, Data and How to use pages.
+  function sidebarFor(tab) {
+    document.body.classList.toggle("no-sidebar", ["Report", "Data", "How to use"].includes(tab));
+  }
+  document.addEventListener("shown.bs.tab", (e) => {
+    if (e.target.closest("#nav")) sidebarFor(e.target.getAttribute("data-value"));
+  });
+  document.addEventListener("DOMContentLoaded", () => {
+    const a = document.querySelector("#nav a.active"); if (a) sidebarFor(a.getAttribute("data-value"));
+  });
+})();

@@ -1,0 +1,33 @@
+# Example connector: zooplankton samples, one row per net tow with a density column per taxon. Copy to connectors/,
+# then edit the path and column names. Guide: docs/01-setup-and-data-sources.md, Section 6.2.
+id: zooplankton
+name: Zooplankton tows
+short: Zooplankton
+provider: Your program
+what: Net tows, density per 100 m³ by taxon
+access: private
+use: Private; internal use only
+source:
+  type: file
+  path: /path/to/zooplankton_tows.csv
+columns:
+  lat: lat
+  lon: lon
+  date: date
+layers:
+  - id: calfin
+    label: Calanus finmarchicus
+    units: animals / 100 m³
+    stat: mean                      # mean over the tows in a square, area or month
+    value: calanus_finmarchicus_100m3
+    log: true                       # densities span orders of magnitude
+  - id: copepods
+    label: Calanus and Pseudocalanus together
+    units: animals / 100 m³
+    stat: mean
+    value: [calanus_finmarchicus_100m3, pseudocalanus_100m3]   # columns listed together are added per tow
+    log: true
+  - id: tows
+    label: Number of tows
+    units: tows
+    stat: count

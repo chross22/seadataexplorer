@@ -1,0 +1,30 @@
+# Example connector: monthly environmental fields (for example sea surface temperature and salinity) supplied as a
+# table with one row per grid point and month. Copy to connectors/, then edit the path and column names.
+# Guide: docs/01-setup-and-data-sources.md, Section 6.1.
+id: environment
+name: Ocean conditions (monthly fields)
+short: Ocean conditions
+provider: Copernicus Marine Service (EU)
+what: Monthly mean sea surface temperature and salinity on the model grid
+access: public
+use: Public; cite the data provider
+source:
+  type: folder                      # every CSV in the folder is read, so new months can be added as new files
+  path: /path/to/environment_csv
+columns:
+  lat: lat
+  lon: lon
+  date: date                        # any day in the month, e.g. 2024-07-01
+layers:
+  - id: sst
+    label: Sea surface temperature
+    units: °C
+    stat: mean
+    value: sst
+    palette: inferno
+  - id: sss
+    label: Sea surface salinity
+    units: PSU
+    stat: mean
+    value: sss
+    palette: mako
