@@ -112,12 +112,14 @@ only. The app reads every connector, places each record in its grid cell and mon
 | `name` | yes | Shown as the group heading in the layer list |
 | `short`, `provider`, `what` | no | Shown on the source badge and in the Data tab's list of sources |
 | `access`, `use` | no | `public` or `private`, and the terms of use shown with the data. Private sources are marked in red wherever their values appear, including in reports |
-| `source.type` | yes | `file` (one file), `folder` (every CSV, TSV or TXT file in a folder, read together), or `url` (an `http` or `https` address) |
-| `source.path` / `source.url` | yes | Where the data are |
+| `source.type` | yes | `file` (one file), `folder` (every CSV, TSV or TXT file in a folder, read together), `url` (an `http` or `https` address), or `datamatch` (a download, Section 6.1.1) |
+| `source.path` / `source.url` | yes, except `datamatch` | Where the data are |
+| `source.service`, `source.vars`, `source.years`, `source.dataset`, `source.step_days` | `datamatch` only | What to download (Section 6.1.1) |
 | `source.pattern` | no | For a folder: which files to read (a regular expression); default `\.(csv\|tsv\|txt)$` |
 | `source.delimiter` | no | Column separator; detected when omitted |
 | `source.refresh_minutes` | no | For a web address that gives no change marker: how often to fetch again (default 60) |
-| `columns.lat`, `columns.lon`, `columns.date` | yes | The columns holding latitude, longitude (decimal degrees) and date |
+| `columns.lat`, `columns.lon`, `columns.date` | yes, except `datamatch`; no `date` when `static` | The columns holding latitude, longitude (decimal degrees) and date |
+| `static` | no | `true` for a field that does not change with time, such as depth: no date column; each square's value is shown in every month |
 | `columns.date_format` | no | Needed only when dates are not in a common form, e.g. `"%d/%m/%Y"` |
 | `filter` | no | Column → list of values to keep, e.g. `species: [Fin whale, Humpback whale]`. Values are compared as text |
 | `dates.from`, `dates.to` | no | Keep only records dated in this range (`YYYY-MM-DD`) |
@@ -166,7 +168,8 @@ They are connected in one of two ways:
 
 | Route | Use when | Section |
 |---|---|---|
-| Download with datamatch | The field is one of the 25 Copernicus Marine variables datamatch names; no files to manage | 6.1.1, 6.1.2 |
+| Download with datamatch: Copernicus Marine | One of the 25 Copernicus Marine model and satellite variables; needs a free account | 6.1.1, 6.1.2 |
+| Download with datamatch: NOAA ERDDAP | Satellite sea surface temperature (MUR, from 2002) or chlorophyll (VIIRS); no account | 6.1.1 |
 | Convert files | The files are already on the computer, or come from another provider | 6.1.3 |
 
 Gridded fields are usually too large for the form's upload. Neither route uploads them.
@@ -195,6 +198,32 @@ layers:
   - {id: sst, label: Sea surface temperature, units: °C, stat: mean, value: SST, palette: inferno}
   - {id: mld, label: Mixed layer depth, units: m, stat: mean, value: MLD, palette: mako}
 ```
+
+The form's *Download: NOAA satellite, ERDDAP (no account)* choice writes the ERDDAP form of the connector. ERDDAP
+products are daily; each month's value is the mean of its days, optionally of every 3rd, 5th or 10th day only
+(`step_days`), which shortens the download in proportion. Days are requested five at a time and added into monthly
+sums, so a long record is not held in memory at once.
+
+```yaml
+source:
+  type: datamatch
+  service: erddap
+  dataset: MUR               # MUR (SST, SST_ERROR, ICE; 0.01°, from 2002), VIIRSCHL (CHL, from 2020), VIIRSCHL2018
+  vars: [SST]
+  years: [2023, 2024]
+  step_days: 5               # optional; default 1 (every day)
+layers:
+  - {id: sst, label: Sea surface temperature (satellite), units: °C, stat: mean, value: SST, palette: inferno}
+```
+
+| Product | Download time over the Gulf of Maine, tested | Compared with the Copernicus layer, June 2024 |
+|---|---|---|
+| MUR SST, every 5th day | 13 s per month | Correlation 0.90 across 2,023 squares; MUR 0.5 °C cooler on average |
+| VIIRS chlorophyll, every day | 28 s per month | Spearman correlation 0.98 across 1,307 squares |
+
+MUR measures the foundation temperature, below the daily warm skin, and is a gap-free analysis; a model's sea surface
+temperature is its top level. The two are related but not interchangeable. Datasets and their references are listed
+by `datamatch::erddap_datasets()`.
 
 No `columns` are given: the downloaded records have `lon`, `lat`, `date` and one column per variable. Variables from
 different Copernicus products (for example `SST` from the physics reanalysis and `CHL` from the ocean-colour product)
@@ -331,11 +360,23 @@ between places as measures of abundance.
 
 ### 6.5 Adding a source from the app
 
-The Data tab's *Add a data source* form connects a source without editing files. It takes uploaded files or an
-uploaded folder (copied to `data/incoming/<id>/`, which then works as a watched folder; from a folder, only `.csv`,
-`.tsv` and `.txt` files are kept, and repeated names are numbered), a file or folder path on the machine running the
-app (read where it is), a web address, or a datamatch download (Section 6.1.1). Uploads are limited to 2 GB in all;
-larger data are connected by path. It previews the columns, guesses the latitude, longitude and date columns, makes a `mean` layer for each
+The Data tab's *Add a data source* form connects a source without editing files. Its choices:
+
+| Choice | Behavior |
+|---|---|
+| Upload files or a folder | *Files…* picks one or more files, *Folder…* a whole folder. Only `.csv`, `.tsv` and `.txt` files are kept; files with identical contents (by MD5) are kept once; repeated names are numbered. The files are copied to `data/incoming/<id>/`, which then works as a watched folder. *Clear* empties both pickers. Uploads are limited to 2 GB in all |
+| File path | A file or folder on the machine running the app, read where it is; changes to it are picked up. For data too large to upload |
+| Web address (URL) | A CSV served over `http` or `https` |
+| Download: Copernicus Marine | Section 6.1.1; account setup, Section 6.1.2 |
+| Download: NOAA satellite, ERDDAP | Section 6.1.1; no account |
+
+For tables, the columns are guessed and shown with the evidence for each guess, for the user to check. Longitude and
+latitude are taken by name when a column is named so, and otherwise from the values: the numeric columns whose values
+are valid coordinates and overlap the map area. The date is the first column whose values read as dates. A table
+without a date column (a field such as depth) is connected as `static`. Files without a header row (columns `V1`,
+`V2`, `V3`) are guessed from their values alone. Each value column chosen gets a layer name and units, suggested from
+its name or values (a dateless column with values below zero over a wide spread is suggested as elevation) and edited
+in the form. It previews the columns, guesses the latitude, longitude and date columns, makes a `mean` layer for each
 value column chosen and, optionally, a `count` layer, shows the connector it will write, and on *Connect this source*
 writes `connectors/<id>.yml` and builds it. Ratios, sums, filters, date ranges and log scales are then set by editing
 that file.
@@ -427,6 +468,13 @@ The copy was written with `scripts/make_template.sh` and checked on 2026-12-07:
 | The four example connectors, built from the converted fields and from made-up test files | All built; every layer drawn on the map, Over time, Seasonal cycle, Layers & areas, Relationship and Area profiles without errors |
 | Whole-map figures against figures computed directly from the files | Whales per 100 km 7.89, effort 1,242 km, 29 sightings reported, 60 animals, mean temperature 6.89 °C: all equal |
 | A source added through the Data tab's form | Connector written and built; its layers appeared in the layer list |
+| Folder upload (2026-12-08): two files of the same name, one notes file | Both tables copied (the second renamed), 5 of 5 rows placed, the notes file left out |
+| Duplicate upload: one file chosen twice under two names, plus another table | Kept once: "2 table files chosen; 1 duplicate left out"; *Clear* emptied both pickers |
+| Column guessing on a headerless marmap depth file (`V1`, `V2`, `V3`) | Longitude `V1`, latitude `V2`, no date (static), `V3` suggested as elevation; built as a static layer equal to the original app's depth on all 1,962 ocean cells (−elevation − depth ≤ 2e−13 m) |
+| Copernicus SST through datamatch, January and February 2024 | Equal to the original app's GLORYS12 build within 0.00007 °C on all 4,048 ocean cell-months |
+| Copernicus SST and mixed layer depth, 2024, from the form | Downloaded in the background in about 30 s; the app stayed usable; 24,936 cell-months placed; drawn on the map |
+| VIIRS chlorophyll through ERDDAP, 2024, every 10th day, from the form | Downloaded in the background in about 48 s; 12 months, 29,585 cell-months placed |
+| A background download whose process has died | Shown as *Error* with the end of its log, not left as *Downloading* |
 
 ## 12. Planned work
 

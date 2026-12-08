@@ -11,6 +11,9 @@
 #   count    1 per record           –                    number of records
 #   ratio    value                  `per` column         scale * sum(value) / sum(per), e.g. % or per-100-km rates
 #
+# A connector with `static: true` has no date column: a field that does not change with time, such as depth. Each
+# square's records are combined once and the value is shown in every month.
+#
 # `value` and `per` are a column name or a list of columns that are added together. Specs hold no code: filters are
 # column/value lists and `dates` a from/to range, so a connector cannot run anything on the machine that reads it.
 #
@@ -21,6 +24,9 @@
 # A datamatch source (source.type: datamatch) downloads gridded environmental fields with the datamatch R package
 # (github.com/chross22/datamatch) over the region's bounding box and puts each month on the app grid, as
 # scripts/grid_to_csv.R does for files: averaged where the download is finer than the grid, interpolated where coarser.
+# service: copernicus (monthly Copernicus Marine products; needs an account) or erddap (daily NOAA satellite products
+# such as MUR SST and VIIRS chlorophyll; no account). ERDDAP days are fetched a few at a time and averaged into months,
+# optionally every step_days-th day only, so a year of daily data never has to fit in memory at once.
 # Nothing passes through the app's upload. Its records have the columns lon, lat, date and one column per variable,
 # so its spec needs no columns. It is fetched again only when the spec changes. docs/01-setup-and-data-sources.md,
 # Section 6.1.
@@ -51,11 +57,11 @@ check_spec <- function(s) {
   else if (src$type == "url" && !grepl("^https?://", src$url %||% "")) e <- c(e, "source.url must start with http:// or https://")
   else if (src$type == "datamatch") {
     if (!length(src$vars)) e <- c(e, "source.vars is missing (datamatch names such as SST; datamatch::variable_dictionary())")
-    if (!tolower(src$service %||% "copernicus") %in% "copernicus") e <- c(e, "source.service must be copernicus")
+    if (!tolower(src$service %||% "copernicus") %in% c("copernicus", "erddap")) e <- c(e, "source.service must be copernicus or erddap")
     y <- suppressWarnings(as.integer(unlist(src$years)))
     if (!length(y) || anyNA(y) || length(y) > 2) e <- c(e, "source.years must be a year or [first, last]")
   }
-  if (!identical(src$type, "datamatch")) for (k in c("lat", "lon", "date")) if (is.null(s$columns[[k]])) e <- c(e, sprintf("columns.%s is missing", k))
+  if (!identical(src$type, "datamatch")) for (k in c("lat", "lon", if (!isTRUE(s$static)) "date")) if (is.null(s$columns[[k]])) e <- c(e, sprintf("columns.%s is missing", k))
   if (!length(s$layers)) e <- c(e, "no layers")
   for (k in c("from", "to")) if (!is.null(s$dates[[k]]) && is.na(suppressWarnings(as.Date(as.character(s$dates[[k]]), "%Y-%m-%d"))))
     e <- c(e, sprintf("dates.%s must be a date, YYYY-MM-DD", k))
@@ -116,6 +122,7 @@ fetch_datamatch <- function(src, grid) {
   if (!requireNamespace("datamatch", quietly = TRUE))
     stop("the datamatch package is not installed; install it with remotes::install_github(\"chross22/datamatch\")")
   if (is.null(grid)) stop("a datamatch source needs the app grid")
+  if (identical(tolower(src$service %||% "copernicus"), "erddap")) return(fetch_erddap(src, grid))
   y <- as.integer(unlist(src$years)); vars <- unlist(src$vars)
   pad <- 2 * grid$res   # a margin, so squares on the edge of the region have neighbors to interpolate from
   bb <- list(xmin = grid$xmin - pad, xmax = grid$xmax + pad, ymin = grid$ymin - pad, ymax = grid$ymax + pad)
@@ -139,6 +146,45 @@ fetch_datamatch <- function(src, grid) {
     for (v in vars) out[[v]] <- terra::values(g[[v]], mat = FALSE)
     out[Reduce(`|`, lapply(vars, function(v) is.finite(out[[v]])))]
   }))
+}
+
+# Daily ERDDAP fields (datamatch::accessERDDAP) as monthly means on the app grid. Days are requested `chunk` at a time
+# (a MUR day over the Gulf of Maine is about 140,000 points); each chunk is added into running sums per grid square and
+# month and then dropped. Both shipped products are finer than a 1/12 degree grid, so points are averaged into the
+# square they fall in. Days outside the dataset's record, or not yet published, are skipped.
+fetch_erddap <- function(src, grid, chunk = 5L) {
+  ds <- src$dataset %||% "MUR"; vars <- unlist(src$vars)
+  cat_ds <- tryCatch(datamatch::erddap_datasets()[[ds]], error = function(e) NULL)
+  if (is.null(cat_ds)) stop("unknown ERDDAP dataset '", ds, "'; one of ", paste(names(datamatch::erddap_datasets()), collapse = ", "))
+  first <- as.Date(cat_ds$start %||% "1900-01-01")
+  last <- min(if (length(cat_ds$end) && !is.na(cat_ds$end)) as.Date(cat_ds$end) else Sys.Date() - 3, Sys.Date() - 3)   # recent days may not be out yet
+  y <- as.integer(unlist(src$years)); mons <- as.integer(unlist(src$months %||% 1:12)); step <- max(1L, as.integer(src$step_days %||% 1))
+  days <- do.call(c, lapply(seq(min(y), max(y)), function(yy) do.call(c, lapply(mons, function(m) {
+    d <- seq(as.Date(sprintf("%d-%02d-01", yy, m)), by = "day", length.out = 31); d <- d[format(d, "%m") == sprintf("%02d", m)]
+    d[seq(1, length(d), by = step)] }))))
+  days <- days[days >= first & days <= last]
+  if (!length(days)) stop(sprintf("no days of %s in the requested years (the record runs %s to %s)", ds, first, last))
+  bb <- list(xmin = grid$xmin, xmax = grid$xmax, ymin = grid$ymin, ymax = grid$ymax)
+  acc <- NULL
+  for (k in split(days, ceiling(seq_along(days) / chunk))) {
+    x <- datamatch::accessERDDAP(vars = vars, dates = k, bounding_box = bb, dataset = ds)
+    if (!nrow(x)) next
+    xy <- sf::st_coordinates(x); a <- sf::st_drop_geometry(x)
+    d <- data.table(cell = grid_cell(xy[, 1], xy[, 2], grid), date = as.Date(sprintf("%d-%02d-01", as.integer(a$YEAR), as.integer(a$MONTH))))
+    for (v in intersect(vars, names(a))) { d[[paste0("s_", v)]] <- as.numeric(a[[v]]) }
+    d <- d[!is.na(cell)]
+    sc <- grep("^s_", names(d), value = TRUE)
+    g <- d[, c(lapply(.SD, function(z) sum(z, na.rm = TRUE)), setNames(lapply(.SD, function(z) sum(!is.na(z))), sub("^s_", "n_", sc))),
+           by = .(cell, date), .SDcols = sc]
+    acc <- rbind(acc, g)[, lapply(.SD, sum), by = .(cell, date)]
+    rm(x, a, d, g); invisible(gc(FALSE))
+    message(format(Sys.time(), "%H:%M:%S"), "  ", ds, " ", format(min(k)), " to ", format(max(k)), " done")
+  }
+  if (is.null(acc)) stop("ERDDAP returned no data for the requested days")
+  nc <- round((grid$xmax - grid$xmin) / grid$res)
+  out <- data.table(lon = grid$xmin + ((acc$cell - 1) %% nc + 0.5) * grid$res, lat = grid$ymax - ((acc$cell - 1) %/% nc + 0.5) * grid$res, date = acc$date)
+  for (v in vars) if (paste0("s_", v) %in% names(acc)) out[[v]] <- ifelse(acc[[paste0("n_", v)]] > 0, acc[[paste0("s_", v)]] / acc[[paste0("n_", v)]], NA_real_)
+  out
 }
 
 parse_dates <- function(x, fmt = NULL) {
@@ -184,14 +230,15 @@ build_source <- function(spec_path, grid, months, out_dir, fingerprint = NULL) {
       d <- d[as.character(d[[k]]) %in% as.character(unlist(s$filter[[k]]))]
     }
     cl <- if (identical(s$source$type, "datamatch")) list(lat = "lat", lon = "lon", date = "date") else s$columns
-    for (k in c(cl$lat, cl$lon, cl$date)) if (!k %in% names(d)) stop("column not found: ", k)
-    date <- parse_dates(d[[cl$date]], cl$date_format)
+    static <- isTRUE(s$static)
+    for (k in c(cl$lat, cl$lon, if (!static) cl$date)) if (!k %in% names(d)) stop("column not found: ", k)
+    date <- if (static) rep(as.Date(NA), nrow(d)) else parse_dates(d[[cl$date]], cl$date_format)
     cell <- grid_cell(as.numeric(d[[cl$lon]]), as.numeric(d[[cl$lat]]), grid)
-    month <- grid_month(date, months)
+    month <- if (static) rep(1L, nrow(d)) else grid_month(date, months)   # static: one slot, shown in every month
     keep <- !is.na(cell) & !is.na(month)
     # Optional date range (dates: from / to, YYYY-MM-DD), e.g. to keep only the publicly released years.
-    if (!is.null(s$dates$from)) keep <- keep & !is.na(date) & date >= as.Date(s$dates$from)
-    if (!is.null(s$dates$to)) keep <- keep & !is.na(date) & date <= as.Date(s$dates$to)
+    if (!static && !is.null(s$dates$from)) keep <- keep & !is.na(date) & date >= as.Date(s$dates$from)
+    if (!static && !is.null(s$dates$to)) keep <- keep & !is.na(date) & date <= as.Date(s$dates$to)
     layers <- lapply(s$layers, function(L) {
       num <- switch(L$stat, count = rep(1, nrow(d)), col_sum(d, L$value))
       den <- switch(L$stat, mean = rep(1, nrow(d)), ratio = col_sum(d, L$per), rep(0, nrow(d)))
@@ -201,7 +248,7 @@ build_source <- function(spec_path, grid, months, out_dir, fingerprint = NULL) {
     })
     names(layers) <- vapply(s$layers, `[[`, "", "id")
     list(id = s$id, spec = s, layers = layers, status = "ok", message = sprintf("%s of %s rows placed on the map", format(sum(keep), big.mark = ","), format(n_read, big.mark = ",")),
-         n_read = n_read, n_placed = sum(keep), dates = if (any(keep)) range(date[keep]) else NULL,
+         n_read = n_read, n_placed = sum(keep), dates = if (!static && any(keep)) range(date[keep]) else NULL,
          fingerprint = fp, built = Sys.time())
   }, error = function(e) {
     p <- prev %||% list(id = s$id, spec = s, layers = list())

@@ -57,6 +57,57 @@ CONN_INBOX <- file.path(normalizePath(ROOT), "data", "incoming")  # files added 
                                                                   # connector also works from scripts/refresh_sources.R
 CONN_EXT <- "\\.(csv|tsv|txt)$"                       # table files the form and folder connectors read
 options(shiny.maxRequestSize = 2 * 1024^3)          # uploads up to 2 GB in all (a folder of files); Shiny's default is 5 MB
+`%|NA|%` <- function(a, b) { if (!length(a)) return(b); a <- unname(a); ifelse(is.na(a), b, a) }   # a, or b where a is missing
+
+# Which columns of a table are longitude, latitude and date, guessed from names first and then from the values:
+# longitude and latitude are the numeric columns whose values fall inside the map area (with a 1-degree margin), the
+# date the first column whose values read as dates. Headerless files (V1, V2, V3) are guessed from values alone.
+# Returns the guesses, a line of evidence for each, the remaining numeric columns, and a suggested name and units
+# for each of those. The form shows all of it for the user to check.
+guess_columns <- function(d, g) {
+  nm <- names(d); asnum <- function(k) suppressWarnings(as.numeric(d[[k]]))
+  isdate <- function(k) inherits(d[[k]], c("Date", "POSIXt"))
+  num <- nm[vapply(nm, function(k) { x <- d[[k]]; !isdate(k) && (is.numeric(x) || mean(is.finite(asnum(k))[!is.na(x) & nzchar(as.character(x))]) > 0.95) }, TRUE)]
+  fr <- function(k, lo, hi) { x <- asnum(k); x <- x[is.finite(x)]; if (length(x)) mean(x >= lo & x <= hi) else 0 }
+  span_txt <- function(k) { x <- asnum(k); x <- x[is.finite(x)]; if (length(x)) sprintf("values %s to %s", signif(min(x), 4), signif(max(x), 4)) else "" }
+  # A coordinate column: every value a valid coordinate (|lon| <= 180, |lat| <= 90) and its range overlapping the map
+  # area (1-degree margin). A file may cover more than the map, and its first rows only a corner of it, so overlap is
+  # asked rather than every value inside. Ties go to the column with the most values inside the area.
+  pick <- function(pat, lo, hi, lim, not) {
+    ok <- function(k) { x <- asnum(k); x <- x[is.finite(x)]; length(x) && all(abs(x) <= lim) && max(x) >= lo && min(x) <= hi }
+    for (k in setdiff(grep(pat, nm, ignore.case = TRUE, value = TRUE), not)) if (k %in% num && ok(k)) return(list(col = k, why = paste("Named", k, "with", span_txt(k))))
+    cand <- Filter(ok, setdiff(num, not))
+    if (length(cand)) { k <- cand[which.max(vapply(cand, fr, 0, lo, hi))]; return(list(col = k, why = sprintf("%s: %s, overlapping the map area", k, span_txt(k)))) }
+    list(col = NA, why = "No column found; choose one")
+  }
+  lo <- pick("^lon|^long|longitude|^x$", g$xmin - 1, g$xmax + 1, 180, character())
+  la <- pick("^lat|latitude|^y$", g$ymin - 1, g$ymax + 1, 90, lo$col)
+  dt <- list(col = NA, why = "No date column found: treated as not changing with time (e.g. depth). Choose one if there is a date.")
+  for (k in setdiff(unique(c(Filter(isdate, nm), grep("date|time|day", nm, ignore.case = TRUE, value = TRUE), setdiff(nm, num))), c(lo$col, la$col))) {
+    x <- tryCatch(parse_dates(d[[k]]), error = function(e) NULL)
+    if (!is.null(x) && any(!is.na(x))) { dt <- list(col = k, why = sprintf("%s: dates %s to %s", k, format(min(x, na.rm = TRUE)), format(max(x, na.rm = TRUE)))); break }
+  }
+  vals <- setdiff(num, c(lo$col, la$col, dt$col))
+  label <- setNames(lapply(vals, function(k) { x <- asnum(k); x <- x[is.finite(x)]
+    if (grepl("depth|bathy", k, ignore.case = TRUE)) return(list(label = "Depth", units = "m", why = ""))
+    if (grepl("elev|topo|^z$", k, ignore.case = TRUE)) return(list(label = "Elevation", units = "m", why = ""))
+    if (grepl("temp|sst|^t$", k, ignore.case = TRUE)) return(list(label = "Temperature", units = "°C", why = ""))
+    if (grepl("sal|sss", k, ignore.case = TRUE)) return(list(label = "Salinity", units = "PSU", why = ""))
+    if (grepl("chl", k, ignore.case = TRUE)) return(list(label = "Chlorophyll-a", units = "mg/m³", why = ""))
+    if (is.na(dt$col) && length(x) && min(x) < 0 && diff(range(x)) > 50)   # no date, values below zero over a wide spread: likely elevation
+      return(list(label = "Elevation (negative below sea level)", units = "m", why = sprintf("Looks like elevation or depth (%s); check the sign.", span_txt(k))))
+    list(label = k, units = "", why = span_txt(k)) }), vals)
+  warn <- if (is.na(lo$col) || is.na(la$col)) sprintf("No column has longitudes and latitudes inside the map area (%s to %s, %s to %s). Check the file, or the region in config/region.yml.",
+                                                     signif(g$xmin, 4), signif(g$xmax, 4), signif(g$ymin, 4), signif(g$ymax, 4))
+  idlike <- grepl("(^|_)(id|index|row|obs|n?r)$|^id", vals, ignore.case = TRUE)
+  list(lon = lo$col, lat = la$col, date = dt$col, vals = vals, default = c(vals[!idlike], vals)[1], label = label, warn = warn,
+       why = list(lon = lo$why, lat = la$why, date = dt$why))
+}
+
+# ERDDAP products datamatch reads without an account (NOAA CoastWatch: MUR SST, VIIRS chlorophyll), for the form.
+ERD <- if (requireNamespace("datamatch", quietly = TRUE)) tryCatch(datamatch::erddap_datasets(), error = function(e) NULL)
+ERD_LABEL <- c(SST = "Sea surface temperature (satellite)", SST_ERROR = "SST analysis error (satellite)", ICE = "Sea ice fraction (satellite)",
+               CHL = "Chlorophyll-a (satellite)")
 # Variables datamatch can download (Copernicus Marine), for the form; empty when datamatch is not installed.
 DM_VARS <- if (requireNamespace("datamatch", quietly = TRUE)) tryCatch(as.data.frame(datamatch::variable_dictionary()), error = function(e) NULL)
 DM_PAL <- c(SST = "inferno", BOTT = "inferno", SSS = "mako", BOTS = "mako", MLD = "mako", SSH = "mako", CHL = "viridis",
@@ -550,23 +601,20 @@ data_tab <- div(class = "container-lg py-3",
     bslib::layout_columns(col_widths = c(5, 7),
       div(
         radioButtons("cs_type", "1. Where are the data?", c(
-          "Upload files" = "upload",
-          "Upload a folder of files" = "folder",
-          "Type the path of a file or folder on this computer (read where it is; changes are picked up)" = "path",
-          "A web address serving a CSV" = "url",
-          "Download environmental data (Copernicus Marine, with datamatch): for large gridded fields" = "datamatch")),
+          "Upload files or a folder" = "upload",
+          "File path" = "path",
+          "Web address (URL)" = "url",
+          "Download: Copernicus Marine (free account)" = "datamatch",
+          "Download: NOAA satellite, ERDDAP (no account)" = "erddap")),
         conditionalPanel("input.cs_type == 'upload'",
-          fileInput("cs_file", NULL, multiple = TRUE, accept = c(".csv", ".tsv", ".txt", "text/csv"),
-                    buttonLabel = "Choose files…", placeholder = "one or more CSV files")),
-        conditionalPanel("input.cs_type == 'folder'",
-          # webkitdirectory makes the browser pick a whole folder (with its subfolders); all major browsers support it.
-          htmltools::tagAppendAttributes(fileInput("cs_dir", NULL, buttonLabel = "Choose folder…", placeholder = "a folder of CSV files"),
-                                         webkitdirectory = NA, directory = NA, .cssSelector = "input")),
-        conditionalPanel("input.cs_type == 'upload' || input.cs_type == 'folder'",
-          uiOutput("cs_up_note"),
-          div(class = "form-text mb-2", "Files of one layout: the same columns in each. Only .csv, .tsv and .txt files are kept.",
-              "Uploaded files are copied into the app's data/incoming/ folder; later files saved there are picked up.")),
-        conditionalPanel("input.cs_type == 'path'", textInput("cs_path", NULL, placeholder = "/path/to/file.csv or /path/to/folder")),
+          uiOutput("cs_up_inputs"),   # the file and folder pickers; drawn anew by Clear
+          div(class = "d-flex align-items-center gap-2 mb-1",
+            actionButton("cs_clear", "Clear", class = "btn-sm btn-outline-secondary", title = "Remove the chosen files and start again"),
+            uiOutput("cs_up_note", inline = TRUE)),
+          div(class = "form-text mb-2", "Files of one layout: the same columns in each. Only .csv, .tsv and .txt files are kept; ",
+              "identical files are kept once. They are copied into the app's data/incoming/ folder, where later files are picked up.")),
+        conditionalPanel("input.cs_type == 'path'", textInput("cs_path", NULL, placeholder = "/full/path/to/file.csv or /full/path/to/folder"),
+          div(class = "form-text mb-2", "A file or folder on the computer running the app. It is read where it is, and changes to it are picked up.")),
         conditionalPanel("input.cs_type == 'datamatch'",
           uiOutput("dm_status"),
           div(class = "d-flex gap-2 mb-2",
@@ -581,6 +629,21 @@ data_tab <- div(class = "container-lg py-3",
             div(class = "form-text mb-2", "Downloaded over the whole map area and placed on its squares. The download runs in the ",
                 "background: the app stays usable, and the layers appear when it finishes (minutes for a few variables and ",
                 "years, longer for more). Variables from different Copernicus products are best added as separate sources."))),
+        conditionalPanel("input.cs_type == 'erddap'",
+          if (is.null(ERD)) div(class = "alert alert-warning py-2 small", "Needs the datamatch R package: ",
+                                tags$code('remotes::install_github("chross22/datamatch")'), ", then restart the app.")
+          else tagList(
+            selectInput("cs_erd_ds", "Product", setNames(names(ERD), vapply(ERD, function(d) sprintf("%s (%s, since %s)", d$label, d$resolution,
+                        format(d$start, "%Y")), "")), width = "100%"),
+            uiOutput("cs_erd_vars"),
+            sliderInput("cs_erd_years", "Years", min = max(2002L, as.integer(format(min(MONTHS), "%Y"))), max = as.integer(format(max(MONTHS), "%Y")),
+                        value = rep(as.integer(format(max(MONTHS), "%Y")) - 1L, 2), step = 1, sep = "", width = "100%"),
+            selectInput("cs_erd_step", "Days averaged into each month", c("Every day" = 1, "Every 3rd day" = 3, "Every 5th day (faster)" = 5,
+                        "Every 10th day (fastest)" = 10), selected = 5),
+            div(class = "form-text mb-2", "Daily satellite fields from NOAA CoastWatch, averaged into monthly means on the map's squares. ",
+                "No account is needed. MUR sea surface temperature takes about 2 seconds a day downloaded (a year of every day: about ",
+                "12 minutes); VIIRS chlorophyll well under a second. The download runs in the background.")),
+          div(class = "form-text mb-2", "Satellite SST is the temperature just below the surface skin and reads somewhat cooler than a model's top layer.")),
         conditionalPanel("input.cs_type == 'url'", textInput("cs_url", NULL, placeholder = "https://…/data.csv"),
                          numericInput("cs_minutes", "Fetch again every (minutes), if the server gives no change marker", 60, min = 5)),
         tags$label(class = "form-label fw-semibold", "2. Describe it"),
@@ -771,12 +834,13 @@ server <- function(input, output, session) {
         provider = sp$provider %||% "", what = sp$what %||% sp$name,
         product = if (identical(sp$source$type, "datamatch")) paste("datamatch:", paste(unlist(sp$source$vars), collapse = ", "))
                   else basename(sp$source$path %||% sp$source$url %||% ""),
-        res = if (identical(sp$source$type, "datamatch")) sprintf("Downloaded fields averaged or interpolated to %s squares, monthly", CELL_TEXT)
+        res = if (identical(sp$source$type, "datamatch")) sprintf("Downloaded fields averaged%s to %s squares, monthly",
+                    if (identical(sp$source$service, "erddap")) (if ((sp$source$step_days %||% 1) == 1) " (every day)" else sprintf(" (every %s day)", c("3" = "3rd", "5" = "5th", "10" = "10th")[as.character(sp$source$step_days)] %|NA|% paste0(sp$source$step_days, "th"))) else " or interpolated", CELL_TEXT)
               else sprintf("Each record placed in its %s square", CELL_TEXT),
-        dates = if (length(b$dates)) paste(format(b$dates, "%b %Y"), collapse = " – ") else "no data yet",
+        dates = if (isTRUE(sp$static)) "Does not change with time" else if (length(b$dates)) paste(format(b$dates, "%b %Y"), collapse = " – ") else "no data yet",
         use = sp$use %||% if (identical(sp$access, "private")) "Private" else "Public", private = identical(sp$access, "private"),
         file = sp$source$path %||% sp$source$url %||%
-               sprintf("Copernicus Marine: %s, %s", paste(unlist(sp$source$vars), collapse = ", "), paste(unique(range(unlist(sp$source$years))), collapse = "–"))),
+               sprintf("%s: %s, %s", if (identical(sp$source$service, "erddap")) paste("ERDDAP", sp$source$dataset) else "Copernicus Marine", paste(unlist(sp$source$vars), collapse = ", "), paste(unique(range(unlist(sp$source$years))), collapse = "–"))),
         envir = CONN_REG) }
     setNames(out, vapply(out, `[[`, "", "id"))
   }
@@ -802,7 +866,7 @@ server <- function(input, output, session) {
       out[[id]] <- list(id = id, label = m$label %||% lid, units = un,
                         group = sprintf("%s — %s", sp$name, sp$provider %||% "connected source"), src = paste0("c:", b$id),
                         source = sp$what %||% sp$name, stat = st, scale = m$scale %||% 1, palette = m$palette %||% "viridis",
-                        log = isTRUE(m$log), floor = if (isTRUE(m$log)) 1e-3 else NULL, static = FALSE)
+                        log = isTRUE(m$log), floor = if (isTRUE(m$log)) 1e-3 else NULL, static = isTRUE(sp$static))
     }
     out
   })
@@ -856,6 +920,10 @@ server <- function(input, output, session) {
     if (id == "eco:tows") return(list(num = eco_ones, den = matrix(1, NCELL, NM)))
     p <- strsplit(id, ":", fixed = TRUE)[[1]]; b <- conns()[[p[2]]]; t <- b$layers[[p[3]]]$table; L <- all_layers()[[id]]
     if (is.null(t)) return(list(num = matrix(0, NCELL, NM), den = matrix(0, NCELL, NM)))
+    if (isTRUE(L$static)) {   # one value per square, the same in every month
+      a <- t[, .(num = sum(num), den = sum(den)), by = cell]; n <- d <- numeric(NCELL); n[a$cell] <- a$num; d[a$cell] <- a$den
+      return(list(num = matrix(n, NCELL, NM), den = if (L$stat == "sum") matrix(1, NCELL, NM) else matrix(d, NCELL, NM)))
+    }
     list(num = dense(t$cell, t$month, t$num), den = if (L$stat == "sum") matrix(1, NCELL, NM) else dense(t$cell, t$month, t$den))
   }
   min_den <- function(id) if (startsWith(id, "dmr:") && id != "dmr:effort") max(0, input$min_km %||% 0) else 0
@@ -2087,25 +2155,43 @@ server <- function(input, output, session) {
       tags$tbody(rows))
   })
 
-  # The uploaded files of the chosen kind (files or a folder), other file types dropped. Repeated names (a folder's
-  # subfolders can hold files of the same name) get a number before the extension: tows.csv, tows_2.csv.
-  cs_chosen <- reactive(if (identical(input$cs_type, "folder")) input$cs_dir else if (identical(input$cs_type, "upload")) input$cs_file)
+  # File and folder pickers. Clear draws them anew with new ids (a file input cannot be emptied in place), so the
+  # chosen files are forgotten.
+  up_k <- reactive(input$cs_clear %||% 0)
+  output$cs_up_inputs <- renderUI({ k <- up_k()
+    div(class = "d-flex gap-2",
+      fileInput(paste0("cs_file_", k), NULL, multiple = TRUE, accept = c(".csv", ".tsv", ".txt", "text/csv"),
+                buttonLabel = "Files…", placeholder = "one or more files", width = "50%"),
+      # webkitdirectory makes the browser pick a whole folder (with its subfolders); all major browsers support it.
+      htmltools::tagAppendAttributes(fileInput(paste0("cs_dir_", k), NULL, buttonLabel = "Folder…", placeholder = "a folder", width = "50%"),
+                                     webkitdirectory = NA, directory = NA, .cssSelector = "input")) })
+
+  # The chosen files (from both pickers), other file types dropped. Files with identical contents are kept once
+  # (checked by MD5), so the same data chosen twice is not counted twice. Repeated names (a folder's subfolders can
+  # hold files of the same name) get a number before the extension: tows.csv, tows_2.csv.
+  cs_chosen <- reactive({ k <- up_k(); pick <- function(f) if (is.null(f)) NULL else f[, c("name", "datapath")]
+    rbind(pick(input[[paste0("cs_file_", k)]]), pick(input[[paste0("cs_dir_", k)]])) })
   cs_up <- reactive({
     u <- cs_chosen()
     if (is.null(u) || !nrow(u)) return(NULL)
-    u <- u[grepl(CONN_EXT, u$name, ignore.case = TRUE), c("name", "datapath"), drop = FALSE]
+    u <- u[grepl(CONN_EXT, u$name, ignore.case = TRUE), , drop = FALSE]
     if (!nrow(u)) return(NULL)
+    u <- u[!duplicated(unname(tools::md5sum(u$datapath))), , drop = FALSE]
     nm <- basename(u$name); k <- ave(seq_along(nm), tolower(nm), FUN = seq_along)
     u$name <- ifelse(k > 1, paste0(tools::file_path_sans_ext(nm), "_", k, ".", tools::file_ext(nm)), nm); u
   })
-  output$cs_up_note <- renderUI({ u <- cs_up(); n_all <- nrow(cs_chosen()) %||% 0
-    if (is.null(u)) { if (n_all > 0) div(class = "small text-danger", "None of the chosen files is a .csv, .tsv or .txt table."); return() }
-    div(class = "small text-muted", sprintf("%d table file%s chosen%s; columns are read from %s.", nrow(u), if (nrow(u) == 1) "" else "s",
-        if (n_all > nrow(u)) sprintf(" (%d other file%s left out)", n_all - nrow(u), if (n_all - nrow(u) == 1) "" else "s") else "", u$name[1])) })
+  output$cs_up_note <- renderUI({ u <- cs_up(); a <- cs_chosen(); n_all <- if (is.null(a)) 0 else nrow(a)
+    if (!n_all) return(span(class = "small text-muted", "No files chosen."))
+    if (is.null(u)) return(span(class = "small text-danger", "None of the chosen files is a .csv, .tsv or .txt table."))
+    n_tab <- sum(grepl(CONN_EXT, a$name, ignore.case = TRUE)); n_dup <- n_tab - nrow(u); n_other <- n_all - n_tab
+    pl <- function(n, w) sprintf("%d %s%s", n, w, if (n == 1) "" else "s")
+    span(class = "small text-muted", sprintf("%s chosen%s; columns are read from %s.", pl(nrow(u), "table file"),
+      paste0(if (n_dup) paste0("; ", pl(n_dup, "duplicate"), " left out") else "", if (n_other) paste0("; ", pl(n_other, "other file"), " left out") else ""),
+      u$name[1])) })
 
   # First rows of the data the form points at, to pick columns from.
   cs_sample <- reactive({
-    rd <- function(x) tryCatch(fread(x, nrows = 500, showProgress = FALSE), error = function(e) NULL)
+    rd <- function(x) tryCatch(fread(x, nrows = 5000, showProgress = FALSE), error = function(e) NULL)   # enough rows to guess columns from
     switch(input$cs_type,
       upload = , folder = { u <- req(cs_up()); rd(u$datapath[1]) },
       path = { pth <- path.expand(trimws(req(input$cs_path)))
@@ -2113,7 +2199,7 @@ server <- function(input, output, session) {
                else if (file.exists(pth)) rd(pth) else NULL },
       url = { u <- trimws(req(input$cs_url)); req(grepl("^https?://", u)); rd(u) })
   })
-  guess <- function(nm, pats) { i <- which(grepl(pats, nm, ignore.case = TRUE)); if (length(i)) nm[i[1]] else nm[1] }
+  cs_guess <- reactive({ d <- cs_sample(); if (is.null(d)) NULL else guess_columns(d, G) })
   # Copernicus setup checklist and help (datamatch choice of the form).
   output$dm_status <- renderUI({
     input$dm_recheck; k <- dm_checks()
@@ -2127,25 +2213,58 @@ server <- function(input, output, session) {
   })
   observeEvent(input$dm_help, showModal(modalDialog(title = "Setting up Copernicus Marine downloads", dm_help(), size = "l", easyClose = TRUE)))
 
+  output$cs_erd_vars <- renderUI({ d <- ERD[[req(input$cs_erd_ds)]]; v <- names(d$variables)
+    checkboxGroupInput("cs_erd_v", "Variables (one layer each, monthly mean)", setNames(v, sprintf("%s (%s, %s)", ERD_LABEL[v] %|NA|% v, v, d$units[v])),
+                       selected = v[1], inline = TRUE) })
+  observeEvent(input$cs_erd_ds, { st <- as.integer(format(ERD[[input$cs_erd_ds]]$start, "%Y")); en <- ERD[[input$cs_erd_ds]]$end
+    lo <- max(st, as.integer(format(min(MONTHS), "%Y"))); hi <- if (length(en) && !is.na(en)) as.integer(format(en, "%Y")) else as.integer(format(max(MONTHS), "%Y"))
+    v <- pmin(pmax(input$cs_erd_years, lo), hi)
+    updateSliderInput(session, "cs_erd_years", min = lo, max = hi, value = v) })
+
   output$cs_cols <- renderUI({
-    if (identical(input$cs_type, "datamatch")) return(p(class = "small text-muted", "Not needed: datamatch downloads come with positions and dates."))
+    if (input$cs_type %in% c("datamatch", "erddap")) return(p(class = "small text-muted", "Not needed: datamatch downloads come with positions and dates."))
     d <- cs_sample()
     if (is.null(d)) return(p(class = "small text-muted", "Point to the data above to see its columns."))
-    nm <- names(d); la <- guess(nm, "^lat|latitude"); lo <- guess(nm, "^lon|^long|longitude"); dt <- guess(nm, "date|time|day")
-    num <- setdiff(nm[vapply(d, is.numeric, TRUE)], c(la, lo))
+    gs <- cs_guess(); nm <- names(d); ev <- function(k) div(class = "form-text mt-n2 mb-1", gs$why[[k]] %||% "")
     tagList(
-      div(class = "d-flex gap-2", selectInput("cs_lat", "Latitude", nm, la), selectInput("cs_lon", "Longitude", nm, lo), selectInput("cs_date", "Date", nm, dt)),
-      selectizeInput("cs_vals", "Map these values (one layer each, showing the mean)", num, multiple = TRUE, options = list(plugins = list("remove_button"))),
-      checkboxInput("cs_count", "Also map the number of records", TRUE))
+      p(class = "small mb-1", "Guessed from the column names and values; check each one."),
+      if (length(gs$warn)) div(class = "alert alert-warning py-1 px-2 small", gs$warn),
+      div(class = "d-flex gap-2",
+        div(style = "flex:1", selectInput("cs_lon", "Longitude", nm, gs$lon %|NA|% nm[1]), ev("lon")),
+        div(style = "flex:1", selectInput("cs_lat", "Latitude", nm, gs$lat %|NA|% nm[min(2, length(nm))]), ev("lat")),
+        div(style = "flex:1", selectInput("cs_date", "Date", c("None: does not change with time" = "", nm), gs$date %|NA|% ""), ev("date"))),
+      selectizeInput("cs_vals", "Map these values (one layer each)", gs$vals, selected = gs$default, multiple = TRUE,
+                     options = list(plugins = list("remove_button"))),
+      uiOutput("cs_val_labels"),
+      checkboxInput("cs_count", "Also map the number of records", !identical(gs$date %|NA|% "", "")))
   })
+  # A name and units for each value layer: suggested from the column, edited here, so a layer is not called "V3".
+  output$cs_val_labels <- renderUI({ v <- input$cs_vals; gs <- cs_guess(); if (!length(v) || is.null(gs)) return(NULL)
+    tagList(lapply(seq_along(v), function(i) { sg <- gs$label[[v[i]]] %||% list(label = v[i], units = "", why = "")
+      div(class = "d-flex gap-2 align-items-end",
+        div(style = "flex:2", textInput(paste0("cs_vl_", i), sprintf("Layer name for %s", v[i]), sg$label)),
+        div(style = "flex:1", textInput(paste0("cs_vu_", i), "Units", sg$units)),
+        if (nzchar(sg$why)) div(class = "form-text mb-3", style = "flex:2", sg$why)) })) })
   output$cs_preview <- renderTable(head(cs_sample(), 5), spacing = "xs")
 
   cs_id <- reactive({
     nm <- trimws(input$cs_name %||% "")
     if (!nzchar(nm) && identical(input$cs_type, "datamatch") && length(input$cs_dm_vars)) nm <- paste(c("copernicus", input$cs_dm_vars), collapse = "_")
+    if (!nzchar(nm) && identical(input$cs_type, "erddap") && length(input$cs_erd_v)) nm <- paste(c("erddap", input$cs_erd_ds, input$cs_erd_v), collapse = "_")
     n <- gsub("^_|_$", "", gsub("[^a-z0-9]+", "_", tolower(nm))); if (nzchar(n)) n else "new_source" })
-  `%|NA|%` <- function(a, b) if (length(a) && !is.na(a)) a else b
   cs_spec <- reactive({
+    if (identical(input$cs_type, "erddap")) {
+      ds <- req(input$cs_erd_ds); v <- req(input$cs_erd_v); y <- input$cs_erd_years; D <- ERD[[ds]]
+      lab <- unname(ERD_LABEL[v] %|NA|% v); lab[is.na(lab)] <- v[is.na(lab)]
+      nm <- if (nzchar(trimws(input$cs_name %||% ""))) trimws(input$cs_name) else paste(lab, collapse = ", ")
+      return(list(id = cs_id(), name = nm, short = nm, provider = if (nzchar(trimws(input$cs_provider %||% ""))) trimws(input$cs_provider) else "NOAA CoastWatch ERDDAP",
+                  what = D$label, access = input$cs_access, use = if (input$cs_access == "private") "Private: keep on this machine, do not share" else "Public",
+                  source = list(type = "datamatch", service = "erddap", dataset = ds, vars = as.list(v), years = if (y[1] == y[2]) y[1] else as.list(y),
+                                step_days = as.integer(input$cs_erd_step)),
+                  layers = lapply(seq_along(v), function(i) list(id = tolower(v[i]), label = lab[i], units = sub("m3$", "m³", sub("^degrees C$", "°C", unname(D$units[v[i]]))),
+                    stat = "mean", value = v[i], palette = if (v[i] == "CHL") "viridis" else if (v[i] == "ICE") "mako" else "inferno",
+                    log = v[i] == "CHL"))))
+    }
     if (identical(input$cs_type, "datamatch")) {
       v <- req(input$cs_dm_vars); y <- input$cs_dm_years; D <- DM_VARS[match(v, DM_VARS$name), ]
       nm <- if (nzchar(trimws(input$cs_name %||% ""))) trimws(input$cs_name) else paste(D$label, collapse = ", ")
@@ -2153,22 +2272,25 @@ server <- function(input, output, session) {
                   what = paste(sprintf("%s (%s)", D$label, D$product), collapse = "; "), access = input$cs_access,
                   use = if (input$cs_access == "private") "Private: keep on this machine, do not share" else "Public; Copernicus Marine license",
                   source = list(type = "datamatch", service = "copernicus", vars = as.list(v), years = if (y[1] == y[2]) y[1] else as.list(y)),
-                  layers = lapply(seq_along(v), function(i) list(id = tolower(v[i]), label = D$label[i], units = sub("^degrees C$", "°C", D$units[i]),
+                  layers = lapply(seq_along(v), function(i) list(id = tolower(v[i]), label = D$label[i], units = sub("m3", "m³", sub("^degrees C$", "°C", D$units[i])),
                                                                  stat = "mean", value = v[i], palette = unname(DM_PAL[v[i]] %|NA|% "viridis")))))
     }
-    req(input$cs_lat, input$cs_lon, input$cs_date)
+    req(input$cs_lat, input$cs_lon); static <- !nzchar(input$cs_date %||% "")
     id <- cs_id()
     src <- switch(input$cs_type,
       upload = , folder = list(type = "folder", path = normalizePath(file.path(CONN_INBOX, id), mustWork = FALSE), pattern = "\\.(csv|tsv|txt)$"),
       path = { pth <- normalizePath(path.expand(trimws(input$cs_path)), mustWork = FALSE)
                if (dir.exists(pth)) list(type = "folder", path = pth, pattern = "\\.(csv|tsv|txt)$") else list(type = "file", path = pth) },
       url = list(type = "url", url = trimws(input$cs_url), refresh_minutes = input$cs_minutes %||% 60))
-    lay <- lapply(input$cs_vals, function(v) list(id = tolower(gsub("[^A-Za-z0-9]+", "_", v)), label = paste("Mean", v), units = v, stat = "mean", value = v))
+    lay <- lapply(seq_along(input$cs_vals), function(i) { v <- input$cs_vals[i]
+      lab <- trimws(input[[paste0("cs_vl_", i)]] %||% ""); un <- trimws(input[[paste0("cs_vu_", i)]] %||% "")
+      list(id = tolower(gsub("[^A-Za-z0-9]+", "_", v)), label = if (nzchar(lab)) lab else v, units = un, stat = "mean", value = v) })
     if (isTRUE(input$cs_count)) lay <- c(lay, list(list(id = "records", label = "Records", units = "records", stat = "count")))
     list(id = id, name = trimws(input$cs_name), short = trimws(input$cs_name), provider = trimws(input$cs_provider %||% ""),
          what = trimws(input$cs_name), access = input$cs_access,
          use = if (input$cs_access == "private") "Private: keep on this machine, do not share" else "Public",
-         source = src, columns = list(lat = input$cs_lat, lon = input$cs_lon, date = input$cs_date), layers = lay)
+         source = src, static = if (static) TRUE, columns = c(list(lat = input$cs_lat, lon = input$cs_lon), if (!static) list(date = input$cs_date)),
+         layers = lay)
   })
   output$cs_yaml <- renderText({ s <- tryCatch(cs_spec(), error = function(e) NULL)
     if (is.null(s)) "Point to the data and pick its columns to see the connector." else yaml::as.yaml(s) })
