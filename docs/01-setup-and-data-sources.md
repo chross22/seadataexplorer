@@ -30,6 +30,7 @@ folder is empty.
 | Path | Contents |
 |---|---|
 | `app.R` | Launcher: starts the app from the top folder |
+| `.Rprofile` | Opens the app in the web browser when started from a terminal (Section 3) |
 | `app/app.R`, `app/www/` | The app, its scripts, styles and icons |
 | `app/data/` | Empty. Built layers are written here (`app/data/sources/`) |
 | `R/connectors.R` | Reads a connector's data, places each record on the grid, builds its layers |
@@ -52,14 +53,15 @@ install.packages(c("shiny", "bslib", "data.table", "leaflet", "plotly", "DT", "o
 `terra` is needed only by `scripts/grid_to_csv.R`. The app is started from the copy's top folder:
 
 ```
-Rscript -e 'shiny::runApp(launch.browser = TRUE)'
+Rscript -e 'shiny::runApp()'
 ```
 
 or, in RStudio, by opening `app.R` in the top folder (or `app/app.R`) and pressing *Run App*. The top-level `app.R` is a
-launcher for `app/`; `shiny::runApp("app")` starts the same app. Started from a terminal, the app opens in the default web
-browser only with `launch.browser = TRUE`; without it the app runs but no window opens, and it is reached at the address
-printed after *Listening on* (for example `http://127.0.0.1:4321`). The app stops when the terminal command is
-stopped (Ctrl-C). With no source connected, the Explore and Compare tabs
+launcher for `app/`; `shiny::runApp("app")` starts the same app. The copy's `.Rprofile` makes the app open in
+the default web browser when started from a terminal in the top folder; R started from a terminal is not interactive,
+and Shiny otherwise starts the app without opening a browser. The `.Rprofile` reads the user's own `~/.Rprofile` first.
+The app is also reached at the address printed after *Listening on* (for example `http://127.0.0.1:4321`). It stops
+when the terminal command is stopped (Ctrl-C). With no source connected, the Explore and Compare tabs
 show the message *No data connected yet* and a button to the Data tab. The map, time window and tour work from the
 start; layers appear as sources are connected.
 
@@ -316,7 +318,7 @@ Local edits to `app/app.R` can conflict with updates.
 
 | Symptom | Cause | Correction |
 |---|---|---|
-| Started from a terminal, no browser window opens and no error is shown | `Rscript` runs R non-interactively, so Shiny does not open a browser by default | Start with `shiny::runApp(launch.browser = TRUE)`, or open the address printed after *Listening on* |
+| Started from a terminal, no browser window opens and no error is shown | `Rscript` runs R non-interactively, so Shiny does not open a browser by default; `.Rprofile` is read only from the folder R is started in | Start R in the copy's top folder, where `.Rprofile` opens the browser; or add `launch.browser = TRUE`; or open the address printed after *Listening on* |
 | The app stops at start with *No grid* | `config/region.yml` is missing or unreadable | Restore it from the copy; check the indentation of `bounds` |
 | A source shows *Error: column not found* | A column name in the connector does not match the file's header | Copy the header exactly, including capitals |
 | *dates in column could not be read* | Dates are in an unusual form | Set `columns.date_format`, e.g. `"%d/%m/%Y"` or `"%d-%b-%y"` |

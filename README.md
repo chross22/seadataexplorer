@@ -12,7 +12,7 @@ organization connects, described by a short connector file.
 ## 2. Getting started
 
 ```
-Rscript -e 'shiny::runApp(launch.browser = TRUE)'   # from this folder; opens in the web browser with no layers
+Rscript -e 'shiny::runApp()'               # from this folder; opens in the web browser with no layers
 ```
 
 In RStudio, open `app.R` in this folder (or `app/app.R`) and press Run App.
@@ -25,6 +25,7 @@ keep them up to date (Section 7). Example connector files for each kind of data 
 | Path | Contents |
 |---|---|
 | `app.R` | Launcher: starts the app from this folder |
+| `.Rprofile` | Opens the app in the web browser when started from a terminal; reads `~/.Rprofile` first |
 | `app/` | The app (`app.R`) and its scripts, styles and icons (`www/`) |
 | `R/connectors.R` | Reads a connector's data, places each record on the grid, and builds its layers |
 | `R/region.R` | Reads `config/region.yml`: the grid, time axis, region name and named places |
