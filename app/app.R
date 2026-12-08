@@ -10,7 +10,7 @@
 #   Connected sources any point data described by a connector in connectors/ (R/connectors.R); added from the Data
 #                     tab or by writing a YAML file, rebuilt automatically when the data change
 #
-# How any layer is summarised: each layer is a pair of cell x month arrays, a numerator and a denominator, and every
+# How any layer is summarized: each layer is a pair of cell x month arrays, a numerator and a denominator, and every
 # summary (a square of the map, a region, a year, a bin of another variable) is sum(numerator) / sum(denominator).
 # For a field the numerator is the value and the denominator counts the months with data, so the summary is the mean.
 # For a survey rate the numerator is animals and the denominator is km on watch, so the summary is the
@@ -53,7 +53,44 @@ if (!HAS_ECO) eco <- list(tows = data.table(tow = character(), date = as.Date(ch
                                                                      group = character(), n_tows = integer()), source = "")
 CONN_DIR <- file.path(ROOT, "connectors")          # connector specs (YAML)
 CONN_OUT <- file.path(data_dir, "sources")         # built connector layers
-CONN_INBOX <- file.path(ROOT, "data", "incoming")  # files added through the app's form
+CONN_INBOX <- file.path(normalizePath(ROOT), "data", "incoming")  # files added through the app's form; a full path, so the
+                                                                  # connector also works from scripts/refresh_sources.R
+CONN_EXT <- "\\.(csv|tsv|txt)$"                       # table files the form and folder connectors read
+options(shiny.maxRequestSize = 2 * 1024^3)          # uploads up to 2 GB in all (a folder of files); Shiny's default is 5 MB
+# Variables datamatch can download (Copernicus Marine), for the form; empty when datamatch is not installed.
+DM_VARS <- if (requireNamespace("datamatch", quietly = TRUE)) tryCatch(as.data.frame(datamatch::variable_dictionary()), error = function(e) NULL)
+DM_PAL <- c(SST = "inferno", BOTT = "inferno", SSS = "mako", BOTS = "mako", MLD = "mako", SSH = "mako", CHL = "viridis",
+            CHL_MODEL = "viridis", PP = "viridis", NPP_MODEL = "viridis", WSPD = "cividis", TAU = "cividis")
+# What a Copernicus Marine download through datamatch needs on this machine: the datamatch package, the Copernicus
+# Marine Toolbox (the copernicusmarine command, a Python program), and a saved login. Checked when the form opens and
+# on "Check again". docs/01-setup-and-data-sources.md, Section 6.1.2.
+dm_checks <- function() {
+  opt <- getOption("datamatch.copernicusmarine")
+  client <- if (!is.null(opt) && file.exists(path.expand(opt))) path.expand(opt) else unname(Sys.which("copernicusmarine"))
+  login <- file.exists(file.path(path.expand("~"), ".copernicusmarine", ".copernicusmarine-credentials")) ||
+           nzchar(Sys.getenv("COPERNICUSMARINE_SERVICE_USERNAME"))
+  list(datamatch = requireNamespace("datamatch", quietly = TRUE), client = nzchar(client), client_path = client, login = login)
+}
+dm_help <- function() tagList(
+  p("Copernicus Marine data are free, but each user needs an account, and the download program has to be installed and ",
+    "logged in once on the computer that runs the app. This takes about ten minutes."),
+  tags$ol(
+    tags$li(tags$b("Create an account. "), "Register at ", tags$a(href = "https://data.marine.copernicus.eu/register", target = "_blank",
+            "data.marine.copernicus.eu/register"), " and confirm the e-mail it sends."),
+    tags$li(tags$b("Install the Copernicus Marine Toolbox. "), "It is a Python program. In a terminal (on Windows, the Anaconda Prompt):",
+            tags$pre("pip install copernicusmarine"), "or, with conda: ", tags$code("conda install -c conda-forge copernicusmarine"),
+            ". Installation help: ", tags$a(href = "https://help.marine.copernicus.eu/en/collections/9080063-copernicus-marine-toolbox",
+            target = "_blank", "Copernicus Marine help center"), "."),
+    tags$li(tags$b("Log in once. "), "In the same terminal:", tags$pre("copernicusmarine login"),
+            "and enter the account's username and password. They are saved in your home folder and used for every download."),
+    tags$li(tags$b("Install datamatch in R. "), tags$pre('install.packages("remotes")\nremotes::install_github("chross22/datamatch")')),
+    tags$li(tags$b("If the app cannot find the Toolbox "), "(common when R is started from RStudio rather than a terminal): find its ",
+            "location with ", tags$code("which copernicusmarine"), " (Windows: ", tags$code("where copernicusmarine"), ") and add this line ",
+            "to the file ", tags$code(".Rprofile"), " in your home folder, with that location:",
+            tags$pre('options(datamatch.copernicusmarine = "/full/path/to/copernicusmarine")')),
+    tags$li(tags$b("Restart the app "), "and choose ", tags$em("Check again"), ": all three items should be ticked.")),
+  p(class = "small text-muted", "The setup guide, docs/01-setup-and-data-sources.md, Section 6.1.2, has the same steps and what to do when a download fails."))
+
 CONN_COLS <- c("#9FDA3A", "#4AC16D", "#1FA187", "#277F8E", "#365C8D", "#46337E")
 eco$taxa <- eco$taxa[n_tows > 0]
 
@@ -74,11 +111,11 @@ deg_text <- function(x) { n <- 1 / x; if (abs(n - round(n)) < 1e-6 && round(n) >
 CELL_TEXT <- deg_text(G$res)
 BLOCK_SIZES <- setNames(c(1, 2, 3, 6), vapply(c(1, 2, 3, 6), function(k)
   sprintf("%s (about %d km)", deg_text(k * G$res), round(k * G$res * 111.32 * sqrt(cos(mean(range(env$lat)) * pi / 180)))), ""))
-# Interface colours: discrete steps of the viridis scale, so the whole site reads as one palette.
+# Interface colors: discrete steps of the viridis scale, so the whole site reads as one palette.
 #   VIR: viridis(8), used for theme accents. Areas take four steps (end 0.8, so D stays legible on white);
 #   sighting groups five; data sources seven. Pinned sightings use a neutral ink so they never read as an area.
 VIR <- c("#440154", "#46337E", "#365C8D", "#277F8E", "#1FA187", "#4AC16D", "#9FDA3A", "#FDE725")
-ink_on <- function(col) {   # white or dark text, whichever contrasts with a background colour
+ink_on <- function(col) {   # white or dark text, whichever contrasts with a background color
   rgb <- grDevices::col2rgb(col) / 255; lum <- sum(c(0.2126, 0.7152, 0.0722) * ifelse(rgb <= 0.03928, rgb / 12.92, ((rgb + 0.055) / 1.055)^2.4))
   if (lum > 0.3) "#1d1b2e" else "#ffffff"
 }
@@ -138,15 +175,15 @@ dm_guide <- function(key, text) span(class = "text-muted", "Fetched with datamat
 SOURCES <- list(
   glorys = list(short = "Copernicus GLORYS12", col = "#440154", provider = "Copernicus Marine Service (EU)",
     what = "Ocean model reanalysis, assimilating satellite and in-situ observations", product = "GLOBAL_MULTIYEAR_PHY_001_030",
-    res = "1/12°, monthly", dates = "Jan 2003 – Dec 2025", use = "Public; Copernicus Marine licence",
+    res = "1/12°, monthly", dates = "Jan 2003 – Dec 2025", use = "Public; Copernicus Marine license",
     file = "taupatch/data/copernicus_cache (monthly NetCDF)", guide = dm_guide("sources", "choosing a data source")),
   globcolour = list(short = "Copernicus GlobColour", col = "#453581", provider = "Copernicus Marine Service (EU)",
-    what = "Satellite ocean colour, merged sensors, gap-filled (L4)", product = "OCEANCOLOUR_GLO_BGC_L4_MY_009_104",
-    res = "4 km averaged to 1/12°, monthly", dates = "Jan 2003 – Dec 2025", use = "Public; Copernicus Marine licence",
+    what = "Satellite ocean color, merged sensors, gap-filled (L4)", product = "OCEANCOLOUR_GLO_BGC_L4_MY_009_104",
+    res = "4 km averaged to 1/12°, monthly", dates = "Jan 2003 – Dec 2025", use = "Public; Copernicus Marine license",
     file = "taupatch/data/copernicus_cache (monthly NetCDF)", guide = dm_guide("sources", "choosing a data source")),
   cwind = list(short = "Copernicus WIND", col = "#34618D", provider = "Copernicus Marine Service (EU)",
     what = "Satellite scatterometer winds blended with a reanalysis (L4)", product = "WIND_GLO_PHY_CLIMATE_L4_MY_012_003",
-    res = "0.25° interpolated to 1/12°, monthly", dates = "Jan 2003 – Dec 2025", use = "Public; Copernicus Marine licence",
+    res = "0.25° interpolated to 1/12°, monthly", dates = "Jan 2003 – Dec 2025", use = "Public; Copernicus Marine license",
     file = "taupatch/data/copernicus_cache (monthly NetCDF)", guide = dm_guide("sources", "choosing a data source")),
   etopo = list(short = "NOAA ETOPO", col = "#24868E", provider = "NOAA NCEI, read with the marmap R package through datamatch",
     what = "Global relief model (bathymetry)", product = "ETOPO, 2 arc-minute",
@@ -194,7 +231,7 @@ DMR_LAYERS <- list(
 for (k in names(DMR_LAYERS)) DMR_LAYERS[[k]] <- modifyList(list(log = FALSE, static = FALSE, src = "dmr",
   source = sprintf("Maine DMR marine mammal vessel and aerial surveys (%s)", med$source)), DMR_LAYERS[[k]])
 # EcoMon: the mean over tows of the density of the taxa chosen (num = summed densities, den = tows). Densities span
-# five orders of magnitude, so the map colours on a log scale, with anything under 1 per 100 m³ coloured as 1.
+# five orders of magnitude, so the map colors on a log scale, with anything under 1 per 100 m³ colored as 1.
 ECO_LAYERS <- list(
   "eco:abund" = list(id = "eco:abund", label = "Zooplankton: animals per 100 m³", units = "animals / 100 m³",
                      stat = "mean", scale = 1, palette = "viridis", log = TRUE, floor = 1),
@@ -269,8 +306,8 @@ finish <- function(L, num, den, min_den = 0) {
   v
 }
 pal_cols <- function(name, n = 256) {
-  # Greyscale (sidebar option, for printing): light for low values, dark for high. Its diverging form runs from dark
-  # (below the reference) through mid grey (no change) to light (above), so the legend is needed to read the sign.
+  # Grayscale (sidebar option, for printing): light for low values, dark for high. Its diverging form runs from dark
+  # (below the reference) through mid gray (no change) to light (above), so the legend is needed to read the sign.
   if (name == "greys") return(colorRampPalette(c("#f2f2f2", "#111111"))(n))
   if (name == "greys_div") return(colorRampPalette(c("#111111", "#8c8c8c", "#f7f7f7"))(n))
   if (name == "RdBu") return(colorRampPalette(rev(RColorBrewer::brewer.pal(11, "RdBu")))(n))
@@ -285,7 +322,7 @@ month_label <- function(sel) {
 month_label_cap <- function(sel) { x <- month_label(sel); if (x == "all months") "All months" else paste0(toupper(substr(x, 1, 1)), substring(x, 2)) }
 year_label <- function(y) if (y[1] == y[2]) as.character(y[1]) else paste0(y[1], "–", y[2])
 
-# Outline of a set of cells: the cell edges with no neighbour in the set, as one NA-separated polyline.
+# Outline of a set of cells: the cell edges with no neighbor in the set, as one NA-separated polyline.
 outline <- function(cells) {
   if (!length(cells)) return(NULL)
   inr <- logical(NCELL); inr[cells] <- TRUE
@@ -316,7 +353,7 @@ sidebar <- bslib::sidebar(
       uiOutput("layer_source"),
       radioButtons("block", "Square size", BLOCK_SIZES, selected = 1, inline = TRUE),
       if (HAS_DMR) checkboxInput("show_sightings", "Show Maine DMR sightings as dots", FALSE),
-      checkboxInput("grey_map", "Greyscale map colours (for printing)", FALSE)),
+      checkboxInput("grey_map", "Grayscale map colors (for printing)", FALSE)),
     bslib::accordion_panel("Time window",
       uiOutput("when_summary"),
       div(class = "when-label", "Years", span(class = "when-tip", "click a bar for one year, shift-click for a span")),
@@ -450,7 +487,7 @@ compare <- div(
           p(class = "small text-muted", "Mean for each calendar month over the years of period 1, with the spread between years (± 1 SD)."),
           plotly::plotlyOutput("season_plot", height = 360), uiOutput("src_season"), report_btn("season_plot")),
         bslib::nav_panel("Layers & areas",
-          p(class = "small text-muted mb-2", "Several layers for several areas in one figure: one panel per layer, one colour per area. ",
+          p(class = "small text-muted mb-2", "Several layers for several areas in one figure: one panel per layer, one color per area. ",
             "The range shows how much a layer varies across the squares and months inside an area, not only its average: ",
             "each value is one square (at the sidebar's square size) in one month."),
           div(class = "d-flex flex-wrap gap-3 small align-items-start",
@@ -500,9 +537,9 @@ report_tab <- div(class = "container-lg py-3", style = "max-width: 1000px",
 
 data_tab <- div(class = "container-lg py-3",
   bslib::card(bslib::card_header("Data sources"),
-    p(class = "small text-muted", "Where every layer comes from. The coloured badge for each source appears next to the layer picker, on the map, and under each chart."),
+    p(class = "small text-muted", "Where every layer comes from. The colored badge for each source appears next to the layer picker, on the map, and under each chart."),
     uiOutput("sources_tbl")),
-  bslib::card(bslib::card_header("Layers"), DT::DTOutput("layers_tbl")),
+  bslib::card(bslib::card_header("Layers"), DT::DTOutput("layers_tbl", height = "auto", fill = FALSE)),   # grows with the layer list
   bslib::card(bslib::card_header(class = "d-flex justify-content-between align-items-center", "Connected sources",
                                   actionButton("conn_check", "Check for new data now", class = "btn-sm btn-outline-primary")),
     p(class = "small text-muted", "Sources plugged in through connectors. The app checks each one every 30 seconds and rebuilds it ",
@@ -512,10 +549,38 @@ data_tab <- div(class = "container-lg py-3",
   bslib::card(bslib::card_header("Add a data source"),
     bslib::layout_columns(col_widths = c(5, 7),
       div(
-        radioButtons("cs_type", "1. Where are the data?", c("Upload a file (later files can be dropped in the same folder)" = "upload",
-                                                         "A file or folder on this computer" = "path", "A web address serving a CSV" = "url")),
-        conditionalPanel("input.cs_type == 'upload'", fileInput("cs_file", NULL, accept = c(".csv", ".tsv", ".txt", "text/csv"))),
+        radioButtons("cs_type", "1. Where are the data?", c(
+          "Upload files" = "upload",
+          "Upload a folder of files" = "folder",
+          "Type the path of a file or folder on this computer (read where it is; changes are picked up)" = "path",
+          "A web address serving a CSV" = "url",
+          "Download environmental data (Copernicus Marine, with datamatch): for large gridded fields" = "datamatch")),
+        conditionalPanel("input.cs_type == 'upload'",
+          fileInput("cs_file", NULL, multiple = TRUE, accept = c(".csv", ".tsv", ".txt", "text/csv"),
+                    buttonLabel = "Choose files…", placeholder = "one or more CSV files")),
+        conditionalPanel("input.cs_type == 'folder'",
+          # webkitdirectory makes the browser pick a whole folder (with its subfolders); all major browsers support it.
+          htmltools::tagAppendAttributes(fileInput("cs_dir", NULL, buttonLabel = "Choose folder…", placeholder = "a folder of CSV files"),
+                                         webkitdirectory = NA, directory = NA, .cssSelector = "input")),
+        conditionalPanel("input.cs_type == 'upload' || input.cs_type == 'folder'",
+          uiOutput("cs_up_note"),
+          div(class = "form-text mb-2", "Files of one layout: the same columns in each. Only .csv, .tsv and .txt files are kept.",
+              "Uploaded files are copied into the app's data/incoming/ folder; later files saved there are picked up.")),
         conditionalPanel("input.cs_type == 'path'", textInput("cs_path", NULL, placeholder = "/path/to/file.csv or /path/to/folder")),
+        conditionalPanel("input.cs_type == 'datamatch'",
+          uiOutput("dm_status"),
+          div(class = "d-flex gap-2 mb-2",
+            actionButton("dm_help", "How to set up Copernicus access", class = "btn-sm btn-outline-primary"),
+            actionButton("dm_recheck", "Check again", class = "btn-sm btn-outline-secondary")),
+          if (!is.null(DM_VARS)) tagList(
+            selectizeInput("cs_dm_vars", "Variables (one layer each, monthly mean)", multiple = TRUE,
+                           choices = setNames(DM_VARS$name, sprintf("%s (%s, %s)", DM_VARS$label, DM_VARS$name, DM_VARS$units)),
+                           options = list(plugins = list("remove_button"), placeholder = "e.g. Sea surface temperature")),
+            sliderInput("cs_dm_years", "Years", min = as.integer(format(min(MONTHS), "%Y")), max = as.integer(format(max(MONTHS), "%Y")),
+                        value = as.integer(format(max(MONTHS), "%Y")) - c(1, 0), step = 1, sep = "", width = "100%"),
+            div(class = "form-text mb-2", "Downloaded over the whole map area and placed on its squares. The download runs in the ",
+                "background: the app stays usable, and the layers appear when it finishes (minutes for a few variables and ",
+                "years, longer for more). Variables from different Copernicus products are best added as separate sources."))),
         conditionalPanel("input.cs_type == 'url'", textInput("cs_url", NULL, placeholder = "https://…/data.csv"),
                          numericInput("cs_minutes", "Fetch again every (minutes), if the server gives no change marker", 60, min = 5)),
         tags$label(class = "form-label fw-semibold", "2. Describe it"),
@@ -529,7 +594,7 @@ data_tab <- div(class = "container-lg py-3",
       div(p(class = "small", "Any table with one row per record works: a latitude column, a longitude column (decimal degrees, ",
             "west negative) and a date column. Each numeric column you pick becomes a layer showing its mean; ",
             tags$em("count records"), " adds a layer of how many records fall in each square and month, for detections or sightings."),
-          p(class = "small text-muted", "Rates such as detections per hour, filters on rows, and log colour scales are set in the ",
+          p(class = "small text-muted", "Rates such as detections per hour, filters on rows, and log color scales are set in the ",
             "connector file below, which the form writes to ", tags$code("connectors/"), " and can be edited."),
           tableOutput("cs_preview"),
           tags$label(class = "form-label small fw-semibold", "Connector file"),
@@ -561,7 +626,7 @@ help_tab <- div(class = "container-lg py-3", style = "max-width: 900px",
     p("The app has two working tabs that share the sidebar on the left. ", tags$b("Explore"), " is for looking at one layer; ",
       tags$b("Compare places & times"), " is for comparing areas and periods."),
     tags$ol(
-      tags$li(tags$b("Pick a layer"), " in the sidebar (Map layer). The coloured label under it names its source."),
+      tags$li(tags$b("Pick a layer"), " in the sidebar (Map layer). The colored label under it names its source."),
       tags$li(tags$b("Choose when"), " in the sidebar (Time window). The box at the top states the window in words. Each bar ",
               "is a year, taller where more months have data: click a bar for one year, or shift-click a second bar for a ",
               "span. The shortcuts (Latest year, Last 5 years, ...) and the slider set years too. The month buttons pick ",
@@ -631,8 +696,7 @@ help_tab <- div(class = "container-lg py-3", style = "max-width: 900px",
 asset <- function(f) sprintf("%s?v=%d", f, as.integer(file.mtime(file.path("www", f))))
 
 ui <- bslib::page_navbar(
-  title = span(class = "brand", tags$img(src = "whale.svg", class = "brand-logo", alt = ""), "Sea data explorer",
-               span(class = "brand-sub", REGION_NAME)), id = "nav",
+  title = span(class = "brand", tags$img(src = "whale.svg", class = "brand-logo", alt = ""), "Sea data explorer"), id = "nav",
   window_title = "Sea data explorer",
   theme = bslib::bs_theme(version = 5, bg = "#ffffff", fg = "#1d1b2e", primary = VIR[3], secondary = "#6b6880",
                           success = VIR[5], info = VIR[4], warning = "#C9A800", danger = "#B3261E",
@@ -650,7 +714,6 @@ ui <- bslib::page_navbar(
      .navbar .nav-link {color: rgba(255,255,255,0.8) !important; font-weight: 500;}
      .navbar .nav-link.active, .navbar .nav-link:hover {color: #fff !important; box-shadow: inset 0 -3px 0 #FDE725;}
      .brand {display: inline-flex; align-items: center; gap: 0.55rem; color: #fff; font-weight: 700; letter-spacing: 0.01em;}
-     .brand-sub {font-weight: 400; font-size: 0.8rem; opacity: 0.75; margin-left: 0.2rem;}
      .brand-logo {height: 36px; margin: -6px 0; width: auto; filter: drop-shadow(0 1px 1px rgba(0,0,0,0.25));}
      .brand-mark {width: 26px; height: 18px; border-radius: 4px;
                   background: linear-gradient(90deg, #440154 0 12.5%, #46337E 0 25%, #365C8D 0 37.5%, #277F8E 0 50%, #1FA187 0 62.5%, #4AC16D 0 75%, #9FDA3A 0 87.5%, #FDE725 0);
@@ -686,7 +749,8 @@ ui <- bslib::page_navbar(
      .accordion-button {padding: 0.6rem 0.9rem;}"))),
   bslib::nav_panel("Explore", explore),
   bslib::nav_panel("Compare places & times", compare),
-  bslib::nav_panel(span("Report", span(class = "rep-count", textOutput("rep_n", inline = TRUE))), report_tab, value = "Report"),
+  bslib::nav_panel(span(.noWS = "inside", "Report", span(id = "rep_n", class = "shiny-text-output rep-count", .noWS = "outside")),
+                   report_tab, value = "Report"),   # the count is its own badge: empty and space-free with no items
   bslib::nav_panel("Data", data_tab),
   bslib::nav_panel("How to use", help_tab),
   bslib::nav_spacer(),
@@ -704,18 +768,23 @@ server <- function(input, output, session) {
     out <- lapply(f, function(x) tryCatch(readRDS(x), error = function(e) NULL)); out <- Filter(Negate(is.null), out)
     for (i in seq_along(out)) { b <- out[[i]]; sp <- b$spec
       assign(paste0("c:", b$id), list(short = sp$short %||% sp$name, col = CONN_COLS[(i - 1) %% length(CONN_COLS) + 1],
-        provider = sp$provider %||% "", what = sp$what %||% sp$name, product = basename(sp$source$path %||% sp$source$url %||% ""),
-        res = sprintf("Each record placed in its %s square", CELL_TEXT),
+        provider = sp$provider %||% "", what = sp$what %||% sp$name,
+        product = if (identical(sp$source$type, "datamatch")) paste("datamatch:", paste(unlist(sp$source$vars), collapse = ", "))
+                  else basename(sp$source$path %||% sp$source$url %||% ""),
+        res = if (identical(sp$source$type, "datamatch")) sprintf("Downloaded fields averaged or interpolated to %s squares, monthly", CELL_TEXT)
+              else sprintf("Each record placed in its %s square", CELL_TEXT),
         dates = if (length(b$dates)) paste(format(b$dates, "%b %Y"), collapse = " – ") else "no data yet",
         use = sp$use %||% if (identical(sp$access, "private")) "Private" else "Public", private = identical(sp$access, "private"),
-        file = sp$source$path %||% sp$source$url %||% ""), envir = CONN_REG) }
+        file = sp$source$path %||% sp$source$url %||%
+               sprintf("Copernicus Marine: %s, %s", paste(unlist(sp$source$vars), collapse = ", "), paste(unique(range(unlist(sp$source$years))), collapse = "–"))),
+        envir = CONN_REG) }
     setNames(out, vapply(out, `[[`, "", "id"))
   }
   conns <- reactiveVal(load_conns())
   conn_sig <- function() { f <- list.files(CONN_OUT, pattern = "\\.rds$", full.names = TRUE); paste(f, file.info(f)$mtime, collapse = "|") }
   last_sig <- conn_sig()
   conn_refresh <- function(force = FALSE) {
-    r <- tryCatch(refresh_sources(CONN_DIR, G, MONTHS, CONN_OUT, force = force), error = function(e) NULL)
+    r <- tryCatch(refresh_sources(CONN_DIR, G, MONTHS, CONN_OUT, force = force, background = TRUE, root = ROOT), error = function(e) NULL)
     sig <- conn_sig()
     if (!identical(sig, last_sig)) { last_sig <<- sig; conns(load_conns())
       ch <- if (!is.null(r)) r[action != "unchanged"] else NULL
@@ -1869,7 +1938,7 @@ server <- function(input, output, session) {
 
   # ---- Relationship ---------------------------------------------------------------------------------------------
   # Unit: one square (of the chosen size) in one month of period 1. With regions drawn, the squares are cut to the
-  # regions and coloured by region; otherwise every ocean square is used.
+  # regions and colored by region; otherwise every ocean square is used.
   rel_data <- reactive({
     req(input$rel_x, input$rel_y)
     Lx <- all_layers()[[input$rel_x]]; Ly <- all_layers()[[input$rel_y]]; req(Lx, Ly)
@@ -1894,7 +1963,7 @@ server <- function(input, output, session) {
       else "The Data tab gives the dates each source covers."))
     div(class = "small text-muted", sprintf("%s square-months (%s squares, period 1, %s), %s.", format(nrow(d), big.mark = ","),
         names(BLOCK_SIZES)[BLOCK_SIZES == input$block], month_label(mon_sel()),
-        if (length(region_list())) "inside the marked areas, coloured by area" else "whole map; mark areas to split by area"))
+        if (length(region_list())) "inside the marked areas, colored by area" else "whole map; mark areas to split by area"))
   })
   output$rel_plot <- plotly::renderPlotly({
     R <- rel_data(); d <- copy(R$d); Lx <- R$Lx; Ly <- R$Ly
@@ -1973,7 +2042,10 @@ server <- function(input, output, session) {
       cov <- if (isTRUE(L[[id]]$static)) "static" else if (any(has)) sprintf("%s to %s (%d months)", format(min(MONTHS[has]), "%b %Y"), format(max(MONTHS[has]), "%b %Y"), sum(has)) else "–"
       data.table(Source = src_info(L[[id]]$src %||% "user")$short, Layer = L[[id]]$label, Units = L[[id]]$units, Coverage = cov, Product = L[[id]]$source)
     }))
-    DT::datatable(d, rownames = FALSE, options = list(dom = "t", pageLength = 50), class = "compact stripe")
+    # Columns are fixed so the table draws with no layers too; no paging, so the card grows as sources are added.
+    if (!nrow(d)) d <- data.table(Source = character(), Layer = character(), Units = character(), Coverage = character(), Product = character())
+    DT::datatable(d, rownames = FALSE, class = "compact stripe",
+                  options = list(dom = "t", paging = FALSE, language = list(emptyTable = "No layers yet. Connect a data source below and its layers are listed here.")))
   })
   output$sources_tbl <- renderUI({
     L <- all_layers(); lay_src <- vapply(L, function(l) l$src %||% "user", "")
@@ -1983,6 +2055,7 @@ server <- function(input, output, session) {
               tags$td(paste(sub("^[^:]+: ", "", vapply(L[lay_src == k], `[[`, "", "label")), collapse = "; ")),
               tags$td(S$res), tags$td(style = "white-space:nowrap", S$dates), tags$td(if (k == "dmr" || isTRUE(S$private)) span(class = "text-danger", S$use) else S$use),
               tags$td(class = "text-muted", S$file, if (!is.null(S$guide)) div(S$guide))) })
+    if (!length(rows)) rows <- list(tags$tr(tags$td(colspan = 8, class = "text-muted", "No data sources connected yet.")))
     tags$table(class = "table table-sm src-tbl mb-0",
       tags$thead(tags$tr(lapply(c("Source", "Provider", "What it is", "Layers", "Resolution", "Dates", "Use", "Local copy"), tags$th))),
       tags$tbody(rows))
@@ -2002,8 +2075,9 @@ server <- function(input, output, session) {
     if (!length(B)) return(p(class = "text-muted small", "No connected sources yet."))
     rows <- lapply(B, function(b) { S <- src_info(paste0("c:", b$id)); sp <- b$spec
       tags$tr(tags$td(src_badge(paste0("c:", b$id))), tags$td(sp$name, div(class = "text-muted", sp$provider %||% "")),
-              tags$td(if (b$status == "ok") span(class = "text-success fw-semibold", "OK") else span(class = "text-danger fw-semibold", "Error"),
-                      div(class = if (b$status == "ok") "text-muted" else "text-danger", b$message)),
+              tags$td(switch(b$status, ok = span(class = "text-success fw-semibold", "OK"), fetching = span(class = "text-primary fw-semibold", "Downloading"),
+                             span(class = "text-danger fw-semibold", "Error")),
+                      div(class = if (b$status == "error") "text-danger" else "text-muted", b$message)),
               tags$td(paste(vapply(b$layers, function(l) l$meta$label %||% "", ""), collapse = "; ")),
               tags$td(style = "white-space:nowrap", S$dates), tags$td(style = "white-space:nowrap", format(b$built, "%d %b %H:%M")),
               tags$td(class = "text-muted", sprintf("%s: %s", sp$source$type, S$file)),
@@ -2013,18 +2087,48 @@ server <- function(input, output, session) {
       tags$tbody(rows))
   })
 
+  # The uploaded files of the chosen kind (files or a folder), other file types dropped. Repeated names (a folder's
+  # subfolders can hold files of the same name) get a number before the extension: tows.csv, tows_2.csv.
+  cs_chosen <- reactive(if (identical(input$cs_type, "folder")) input$cs_dir else if (identical(input$cs_type, "upload")) input$cs_file)
+  cs_up <- reactive({
+    u <- cs_chosen()
+    if (is.null(u) || !nrow(u)) return(NULL)
+    u <- u[grepl(CONN_EXT, u$name, ignore.case = TRUE), c("name", "datapath"), drop = FALSE]
+    if (!nrow(u)) return(NULL)
+    nm <- basename(u$name); k <- ave(seq_along(nm), tolower(nm), FUN = seq_along)
+    u$name <- ifelse(k > 1, paste0(tools::file_path_sans_ext(nm), "_", k, ".", tools::file_ext(nm)), nm); u
+  })
+  output$cs_up_note <- renderUI({ u <- cs_up(); n_all <- nrow(cs_chosen()) %||% 0
+    if (is.null(u)) { if (n_all > 0) div(class = "small text-danger", "None of the chosen files is a .csv, .tsv or .txt table."); return() }
+    div(class = "small text-muted", sprintf("%d table file%s chosen%s; columns are read from %s.", nrow(u), if (nrow(u) == 1) "" else "s",
+        if (n_all > nrow(u)) sprintf(" (%d other file%s left out)", n_all - nrow(u), if (n_all - nrow(u) == 1) "" else "s") else "", u$name[1])) })
+
   # First rows of the data the form points at, to pick columns from.
   cs_sample <- reactive({
     rd <- function(x) tryCatch(fread(x, nrows = 500, showProgress = FALSE), error = function(e) NULL)
     switch(input$cs_type,
-      upload = { req(input$cs_file); rd(input$cs_file$datapath) },
+      upload = , folder = { u <- req(cs_up()); rd(u$datapath[1]) },
       path = { pth <- path.expand(trimws(req(input$cs_path)))
                if (dir.exists(pth)) { f <- list.files(pth, pattern = "\\.(csv|tsv|txt)$", full.names = TRUE); req(length(f) > 0); rd(f[1]) }
                else if (file.exists(pth)) rd(pth) else NULL },
       url = { u <- trimws(req(input$cs_url)); req(grepl("^https?://", u)); rd(u) })
   })
   guess <- function(nm, pats) { i <- which(grepl(pats, nm, ignore.case = TRUE)); if (length(i)) nm[i[1]] else nm[1] }
+  # Copernicus setup checklist and help (datamatch choice of the form).
+  output$dm_status <- renderUI({
+    input$dm_recheck; k <- dm_checks()
+    item <- function(ok, txt) div(class = if (ok) "text-success" else "text-danger", if (ok) "✓ " else "✗ ", txt)
+    div(class = paste("small mb-2 p-2 rounded border", if (k$datamatch && k$client && k$login) "border-success" else "border-danger"),
+      tags$b("Copernicus Marine setup on this computer"),
+      item(k$datamatch, "datamatch R package installed"),
+      item(k$client, if (k$client) paste("Copernicus Marine Toolbox found:", k$client_path) else "Copernicus Marine Toolbox (copernicusmarine) found"),
+      item(k$login, "Logged in to Copernicus Marine"),
+      if (!k$datamatch) div(class = "mt-1", "Install datamatch and restart the app to choose variables."))
+  })
+  observeEvent(input$dm_help, showModal(modalDialog(title = "Setting up Copernicus Marine downloads", dm_help(), size = "l", easyClose = TRUE)))
+
   output$cs_cols <- renderUI({
+    if (identical(input$cs_type, "datamatch")) return(p(class = "small text-muted", "Not needed: datamatch downloads come with positions and dates."))
     d <- cs_sample()
     if (is.null(d)) return(p(class = "small text-muted", "Point to the data above to see its columns."))
     nm <- names(d); la <- guess(nm, "^lat|latitude"); lo <- guess(nm, "^lon|^long|longitude"); dt <- guess(nm, "date|time|day")
@@ -2036,12 +2140,26 @@ server <- function(input, output, session) {
   })
   output$cs_preview <- renderTable(head(cs_sample(), 5), spacing = "xs")
 
-  cs_id <- reactive({ n <- tolower(gsub("[^a-z0-9]+", "_", tolower(trimws(input$cs_name %||% "")))); n <- gsub("^_|_$", "", n); if (nzchar(n)) n else "new_source" })
+  cs_id <- reactive({
+    nm <- trimws(input$cs_name %||% "")
+    if (!nzchar(nm) && identical(input$cs_type, "datamatch") && length(input$cs_dm_vars)) nm <- paste(c("copernicus", input$cs_dm_vars), collapse = "_")
+    n <- gsub("^_|_$", "", gsub("[^a-z0-9]+", "_", tolower(nm))); if (nzchar(n)) n else "new_source" })
+  `%|NA|%` <- function(a, b) if (length(a) && !is.na(a)) a else b
   cs_spec <- reactive({
+    if (identical(input$cs_type, "datamatch")) {
+      v <- req(input$cs_dm_vars); y <- input$cs_dm_years; D <- DM_VARS[match(v, DM_VARS$name), ]
+      nm <- if (nzchar(trimws(input$cs_name %||% ""))) trimws(input$cs_name) else paste(D$label, collapse = ", ")
+      return(list(id = cs_id(), name = nm, short = nm, provider = if (nzchar(trimws(input$cs_provider %||% ""))) trimws(input$cs_provider) else "Copernicus Marine Service",
+                  what = paste(sprintf("%s (%s)", D$label, D$product), collapse = "; "), access = input$cs_access,
+                  use = if (input$cs_access == "private") "Private: keep on this machine, do not share" else "Public; Copernicus Marine license",
+                  source = list(type = "datamatch", service = "copernicus", vars = as.list(v), years = if (y[1] == y[2]) y[1] else as.list(y)),
+                  layers = lapply(seq_along(v), function(i) list(id = tolower(v[i]), label = D$label[i], units = sub("^degrees C$", "°C", D$units[i]),
+                                                                 stat = "mean", value = v[i], palette = unname(DM_PAL[v[i]] %|NA|% "viridis")))))
+    }
     req(input$cs_lat, input$cs_lon, input$cs_date)
     id <- cs_id()
     src <- switch(input$cs_type,
-      upload = list(type = "folder", path = normalizePath(file.path(CONN_INBOX, id), mustWork = FALSE), pattern = "\\.(csv|tsv|txt)$"),
+      upload = , folder = list(type = "folder", path = normalizePath(file.path(CONN_INBOX, id), mustWork = FALSE), pattern = "\\.(csv|tsv|txt)$"),
       path = { pth <- normalizePath(path.expand(trimws(input$cs_path)), mustWork = FALSE)
                if (dir.exists(pth)) list(type = "folder", path = pth, pattern = "\\.(csv|tsv|txt)$") else list(type = "file", path = pth) },
       url = list(type = "url", url = trimws(input$cs_url), refresh_minutes = input$cs_minutes %||% 60))
@@ -2063,17 +2181,26 @@ server <- function(input, output, session) {
     if (length(bad)) { cs_msg(div(class = "alert alert-danger py-2 small mt-2", paste(bad, collapse = "; "))); return() }
     if (file.exists(file.path(CONN_DIR, paste0(s$id, ".yml")))) {
       cs_msg(div(class = "alert alert-warning py-2 small mt-2", sprintf("A source called '%s' is already connected: choose another name, or edit connectors/%s.yml.", s$id, s$id))); return() }
-    if (input$cs_type == "upload") {
+    if (input$cs_type %in% c("upload", "folder")) {
       dir.create(s$source$path, recursive = TRUE, showWarnings = FALSE)
-      file.copy(input$cs_file$datapath, file.path(s$source$path, basename(input$cs_file$name)), overwrite = TRUE)
+      u <- cs_up(); file.copy(u$datapath, file.path(s$source$path, u$name), overwrite = TRUE)
     }
     path <- write_spec(s, CONN_DIR)
+    if (identical(s$source$type, "datamatch")) {   # long download: in a separate R process; the 30-second check loads the result
+      b <- tryCatch(build_in_background(path, G, MONTHS, CONN_OUT, source_fingerprint(read_spec(path)), ROOT), error = function(e) e)
+      if (inherits(b, "error")) { cs_msg(div(class = "alert alert-danger py-2 small mt-2", sprintf("Saved connectors/%s.yml, but the download could not start: %s", s$id, conditionMessage(b)))); return() }
+      last_sig <<- conn_sig(); conns(load_conns())
+      cs_msg(div(class = "alert alert-info py-2 small mt-2", sprintf("Downloading '%s' with datamatch: %s. ", s$name, paste(unlist(s$source$vars), collapse = ", ")),
+        "The app stays usable; the layers appear in the layer list when the download finishes. Progress is under Connected sources above."))
+      return()
+    }
     b <- build_source(path, G, MONTHS, CONN_OUT)
     last_sig <<- conn_sig(); conns(load_conns())
     if (b$status == "ok") {
       cs_msg(div(class = "alert alert-success py-2 small mt-2", sprintf("Connected '%s': %s. Its layers are in the layer list under '%s'.",
         s$name, b$message, sprintf("%s — %s", s$name, if (nzchar(s$provider)) s$provider else "connected source")),
-        if (input$cs_type == "upload") div(sprintf("New files saved to %s are picked up automatically.", s$source$path))))
+        if (input$cs_type %in% c("upload", "folder")) div(sprintf("%d file%s copied to %s; new files saved there are picked up automatically.",
+                                                   nrow(cs_up()), if (nrow(cs_up()) == 1) "" else "s", s$source$path))))
       updateSelectInput(session, "layer", selected = sprintf("src:%s:%s", s$id, s$layers[[1]]$id))
     } else cs_msg(div(class = "alert alert-danger py-2 small mt-2", sprintf("Saved connectors/%s.yml, but it did not build: %s", s$id, b$message)))
   })

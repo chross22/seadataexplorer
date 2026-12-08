@@ -38,7 +38,7 @@ folder is empty.
 | `config/region.yml` | Region name, bounds, cell size, time axis and named places (Section 4) |
 | `connectors/` | One `.yml` connector per source (Section 5) |
 | `scripts/refresh_sources.R` | Rebuilds sources outside the app (Section 7) |
-| `scripts/grid_to_csv.R` | Converts gridded files (NetCDF, GeoTIFF) to a table a connector reads (Section 6.1) |
+| `scripts/grid_to_csv.R` | Converts gridded files (NetCDF, GeoTIFF) to a table a connector reads (Section 6.1.3) |
 | `docs/examples/` | One example connector per kind of data, with placeholder paths |
 
 ## 3. Installing and running
@@ -47,7 +47,7 @@ R 4.1 or later is required (the copy was tested with R 4.6.1). The packages are 
 
 ```r
 install.packages(c("shiny", "bslib", "data.table", "leaflet", "plotly", "DT", "officer", "yaml", "viridisLite",
-                   "RColorBrewer", "htmltools", "base64enc", "curl", "jsonlite", "terra"))
+                   "RColorBrewer", "htmltools", "base64enc", "curl", "jsonlite", "terra", "sys", "sf", "remotes"))
 ```
 
 `terra` is needed only by `scripts/grid_to_csv.R`. The app is started from the copy's top folder:
@@ -146,8 +146,8 @@ Layer fields:
 | `value` | A column, or a list of columns added together row by row (`[col_a, col_b]`) |
 | `per` | For `ratio`: the effort column, or a list of columns added together |
 | `scale` | For `ratio`: a multiplier, e.g. `100` for "per 100 km" |
-| `log` | `true` colours the map on a log scale, for values spanning several orders of magnitude |
-| `palette` | Map colours: `viridis` (default), `inferno`, `plasma`, `magma`, `cividis` or `mako` |
+| `log` | `true` colors the map on a log scale, for values spanning several orders of magnitude |
+| `palette` | Map colors: `viridis` (default), `inferno`, `plasma`, `magma`, `cividis` or `mako` |
 
 Rows with an empty `value` or `per` are left out of that layer only. A `ratio` pools before dividing, so a square with
 many km of survey weighs more than a square with few, and an area's rate is total animals over total km, not a mean of
@@ -161,8 +161,81 @@ once with *Check for new data now* on the Data tab.
 
 ### 6.1 Environmental fields
 
-Monthly gridded fields (temperature, salinity, chlorophyll, wind, currents, depth) come from models and satellites,
-usually as NetCDF or GeoTIFF files. A connector reads tables, so the files are first converted with
+Monthly gridded fields (temperature, salinity, chlorophyll, wind, currents, depth) come from models and satellites.
+They are connected in one of two ways:
+
+| Route | Use when | Section |
+|---|---|---|
+| Download with datamatch | The field is one of the 25 Copernicus Marine variables datamatch names; no files to manage | 6.1.1, 6.1.2 |
+| Convert files | The files are already on the computer, or come from another provider | 6.1.3 |
+
+Gridded fields are usually too large for the form's upload. Neither route uploads them.
+
+#### 6.1.1 Downloading with datamatch
+
+The datamatch R package [4] downloads Copernicus Marine products over a bounding box and time range. A connector of
+type `datamatch` names the variables and years. The bounding box is the region's (Section 4), with a margin of two grid
+squares. Each month is averaged onto the app grid where the product is finer than the grid, and interpolated
+(bilinear) where it is coarser. The form writes such a connector: in the Data tab, *Add a data source*, choose
+*Download environmental data (Copernicus Marine, with datamatch)*, pick the variables and years, and choose *Connect
+this source*.
+
+```yaml
+id: copernicus_sst_mld
+name: Sea surface temperature, Mixed layer depth
+provider: Copernicus Marine Service
+source:
+  type: datamatch
+  service: copernicus
+  vars: [SST, MLD]           # names from datamatch::variable_dictionary()
+  years: [2023, 2024]        # first and last year; one number for one year
+  months: [1, 2, 3]          # optional; default all twelve
+  depth: [0, 1]              # optional, metres below the surface; default [0, 1]
+layers:
+  - {id: sst, label: Sea surface temperature, units: °C, stat: mean, value: SST, palette: inferno}
+  - {id: mld, label: Mixed layer depth, units: m, stat: mean, value: MLD, palette: mako}
+```
+
+No `columns` are given: the downloaded records have `lon`, `lat`, `date` and one column per variable. Variables from
+different Copernicus products (for example `SST` from the physics reanalysis and `CHL` from the ocean-colour product)
+are fetched in separate requests; they are best added as separate sources.
+
+The download runs in a separate R process. The app stays usable, the connector shows *Downloading* under *Connected
+sources*, and the layers appear when it finishes. Two variables for one year over the Gulf of Maine took 30 seconds in
+testing; decades of several variables take longer. datamatch keeps the downloaded files in its cache, so a connector
+rebuilt with the same request does not download again. A datamatch connector is fetched again only when its file
+changes, for example when `years` is extended.
+
+#### 6.1.2 Copernicus Marine account
+
+Copernicus Marine data are free, but every download needs an account, and the download program has to be installed
+and logged in on the computer that runs the app. The form's datamatch option shows three checks (datamatch installed,
+Toolbox found, logged in) and a *How to set up Copernicus access* button with the same steps as this section.
+
+1. Register at <https://data.marine.copernicus.eu/register> and confirm the e-mail.
+2. Install the Copernicus Marine Toolbox, a Python program, in a terminal (on Windows, the Anaconda Prompt):
+   `pip install copernicusmarine`, or `conda install -c conda-forge copernicusmarine`. Installation help is in the
+   Copernicus Marine help center [5].
+3. Log in once: `copernicusmarine login`, then the account's username and password. The login is saved in
+   `~/.copernicusmarine/` and used for every download.
+4. Install datamatch in R: `install.packages("remotes")`, then `remotes::install_github("chross22/datamatch")`.
+5. If the app does not find the Toolbox (common when R is started from RStudio rather than a terminal, which gives R a
+   different search path), find its location with `which copernicusmarine` (Windows: `where copernicusmarine`) and
+   add to the file `.Rprofile` in the home folder:
+   `options(datamatch.copernicusmarine = "/full/path/to/copernicusmarine")`.
+6. Restart the app and choose *Check again*.
+
+| Message | Cause | Correction |
+|---|---|---|
+| *The datamatch package is not installed* | Step 4 not done | Install datamatch; restart the app |
+| ✗ *Copernicus Marine Toolbox found* | The Toolbox is not installed, or not on R's search path | Step 2, then step 5 |
+| ✗ *Logged in to Copernicus Marine* | No saved login | Step 3 |
+| A connector shows *Error* mentioning credentials or login | Wrong or expired username or password | Run `copernicusmarine login` again |
+| *The download stopped before finishing* | The download process ended early (network, login, or the computer slept) | Read the message and `app/data/sources/<id>.log`; choose *Check for new data now* to try again |
+
+#### 6.1.3 Converting files
+
+Files already on the computer, usually NetCDF or GeoTIFF, are converted to tables with
 `scripts/grid_to_csv.R`. It crops each file to the region, averages it onto the app grid, dates each layer from the
 file's time stamp (or a `YYYY-MM` or `YYYY-MM-DD` date in the file name), averages layers that fall in the same month,
 and writes one row per cell and month:
@@ -258,9 +331,11 @@ between places as measures of abundance.
 
 ### 6.5 Adding a source from the app
 
-The Data tab's *Add a data source* form connects a source without editing files. It takes an uploaded file (copied to
-`data/incoming/<id>/`, which then works as a watched folder), a file or folder path on the machine running the app, or
-a web address. It previews the columns, guesses the latitude, longitude and date columns, makes a `mean` layer for each
+The Data tab's *Add a data source* form connects a source without editing files. It takes uploaded files or an
+uploaded folder (copied to `data/incoming/<id>/`, which then works as a watched folder; from a folder, only `.csv`,
+`.tsv` and `.txt` files are kept, and repeated names are numbered), a file or folder path on the machine running the
+app (read where it is), a web address, or a datamatch download (Section 6.1.1). Uploads are limited to 2 GB in all;
+larger data are connected by path. It previews the columns, guesses the latitude, longitude and date columns, makes a `mean` layer for each
 value column chosen and, optionally, a `count` layer, shows the connector it will write, and on *Connect this source*
 writes `connectors/<id>.yml` and builds it. Ratios, sums, filters, date ranges and log scales are then set by editing
 that file.
@@ -302,7 +377,7 @@ excludes:
 | Excluded | Reason |
 |---|---|
 | `app/data/` (except `.keep`) | Built layers, rebuilt from the connectors on each machine |
-| `data/` at the top of the copy | Converter output (Section 6.1) and files uploaded from the form (Section 6.5) |
+| `data/` at the top of the copy | Converter output (Section 6.1.3) and files uploaded from the form (Section 6.5) |
 | `.csv`, `.tsv`, `.txt`, `.xlsx`, `.xls`, `.nc`, `.nc4`, `.tif`, `.tiff`, `.rds`, `.RData`, `.parquet` anywhere | Data files placed elsewhere in the copy by mistake |
 
 Data files are kept outside the copy or under `data/`, and connectors point at them by full path. Connector files are
@@ -332,7 +407,8 @@ Local edits to `app/app.R` can conflict with updates.
 1. Values are monthly. Records are credited to their calendar month; finer timing is not kept.
 2. Each record is credited to the single cell holding its position. A long survey segment or tow is not split between
    the cells it crosses.
-3. Connectors read tables only. Gridded files are converted first (Section 6.1).
+3. Connectors read tables only. Gridded files are downloaded with datamatch (Copernicus Marine variables only, Section
+   6.1.1) or converted first (Section 6.1.3).
 4. A `ratio` needs its numerator and denominator in the same rows (Section 6.3); rates across two sources are not
    computed.
 5. There is no land mask; cells over land are empty rather than hidden.
@@ -364,3 +440,7 @@ The copy was written with `scripts/make_template.sh` and checked on 2026-12-07:
 2. Chang, W. et al. shiny: Web Application Framework for R. R package. https://shiny.posit.co/
 3. Copernicus Marine Service. Global Ocean Physics Reanalysis (GLOBAL_MULTIYEAR_PHY_001_030).
    https://doi.org/10.48670/moi-00021
+4. Ross, C. H. datamatch: Fetch Ocean Data from Several Sources and Match It in Space and Time. R package, version 0.3.0.
+   https://github.com/chross22/datamatch
+5. Copernicus Marine Service. Copernicus Marine Toolbox: help center.
+   https://help.marine.copernicus.eu/en/collections/9080063-copernicus-marine-toolbox

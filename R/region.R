@@ -35,7 +35,7 @@ read_region <- function(path) {
   list(name = r$name %||% "", bounds = b, res = res, months = months, places = places)
 }
 
-# The grid, cell centres and time axis described by a region, in the form env.rds stores them. Every cell counts as
+# The grid, cell centers and time axis described by a region, in the form env.rds stores them. Every cell counts as
 # ocean: the app has no land mask of its own, so squares with no data are drawn transparent.
 region_env <- function(reg) {
   b <- reg$bounds; res <- reg$res

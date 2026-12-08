@@ -10,7 +10,7 @@
 #
 #   --var     the column name to write (also the connector's `value`)
 #   --layer   optional: the variable inside a multi-variable NetCDF file (e.g. thetao); default: the first
-#   --out     the CSV to write; point a connector at it, or at its folder (docs/01-setup-and-data-sources.md, Section 6.1)
+#   --out     the CSV to write; point a connector at it, or at its folder (docs/01-setup-and-data-sources.md, Section 6.1.3)
 #
 # Several variables: run once per variable into separate files in one folder and give the connector one layer per
 # file's column; or merge the files on lon, lat and date. Requires the terra package.

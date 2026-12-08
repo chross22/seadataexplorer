@@ -52,7 +52,7 @@
       demo: () => setSelect("layer", "env:sst") },
     { target: "#layer_source .layer-src", before: () => openPanel("Map layer"), place: "right",
       title: "Where the numbers come from",
-      text: "The coloured label names the source of the layer on screen. The same label appears on the map, under each chart, " +
+      text: "The colored label names the source of the layer on screen. The same label appears on the map, under each chart, " +
             "and in the Data tab, which lists every source with its dates and terms of use. Private sources are marked in red. " +
             "For the ocean layers, a link opens the datamatch guide to that source." },
     { target: () => q('.accordion-item[data-value="Time window"]'), before: () => openPanel("Time window"), place: "right",
@@ -63,7 +63,7 @@
       demo: async () => { quick("Last 10 years"); await wait(500); season("Summer"); } },
     { target: () => { const m = q("#map"); return m ? m.closest(".card") : null; }, before: () => showNav("Explore"), place: "left",
       title: "3. Explore the map",
-      text: "Each square is coloured by the layer's value over your window; hover over one to read it. <b>Click</b> a square " +
+      text: "Each square is colored by the layer's value over your window; hover over one to read it. <b>Click</b> a square " +
             "and the chart below shows its whole history, month by month, with the months in your window highlighted." },
     { needs: "#show_sightings", target: group("#show_sightings"), before: () => openPanel("Map layer"), place: "right",
       title: "Whale sightings",
@@ -191,7 +191,7 @@
     const pad = 6, vw = window.innerWidth, vh = window.innerHeight, cw = Math.min(360, vw - 24);
     card.style.width = cw + "px";
     const ch = card.offsetHeight;
-    if (!target || !target.getClientRects().length) {   // no target: centre the card, dim the page
+    if (!target || !target.getClientRects().length) {   // no target: center the card, dim the page
       spot.style.cssText = `left:${vw / 2}px;top:${vh / 2}px;width:0;height:0;`; shield(vw / 2, vh / 2, 0, 0);
       card.style.left = (vw - cw) / 2 + "px"; card.style.top = Math.max(12, (vh - ch) / 2) + "px"; return;
     }

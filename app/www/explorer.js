@@ -1,6 +1,6 @@
 // Sea data explorer: drawing areas on the Compare map, clickable value boxes, and the shared sidebar.
 //
-// Marking areas. The server sends `areas_cfg` (the area being marked, its colour, the tool, and the square grid:
+// Marking areas. The server sends `areas_cfg` (the area being marked, its color, the tool, and the square grid:
 // west edge, north edge, square size in degrees, and the ids of squares that hold ocean). With the Draw or Erase tool
 // the map stops panning; pressing and dragging draws a box that snaps to whole squares, and releasing sends the box's
 // square range as input$area_box. A click without a drag sends one square, which the server toggles. Hovering shows

@@ -1,6 +1,6 @@
 # Example connector: monthly environmental fields (for example sea surface temperature and salinity) supplied as a
 # table with one row per grid point and month. Copy to connectors/, then edit the path and column names.
-# Guide: docs/01-setup-and-data-sources.md, Section 6.1.
+# Guide: docs/01-setup-and-data-sources.md, Section 6.1.3.
 id: environment
 name: Ocean conditions (monthly fields)
 short: Ocean conditions
