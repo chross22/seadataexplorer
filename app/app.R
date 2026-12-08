@@ -1,4 +1,4 @@
-# Sea data explorer: survey data and environmental fields of the Gulf of Maine on one map, for comparing places and
+# Sea Data Explorer: survey data and environmental fields of the Gulf of Maine on one map, for comparing places and
 # times without writing code.
 #
 # Every layer sits on one grid (1/12 degree, the Copernicus GLORYS grid) and one monthly time axis (2003-01 to
@@ -37,7 +37,7 @@ if (!HAS_ENV) {
   if (is.null(REGION)) stop("No grid: write config/region.yml (docs/01-setup-and-data-sources.md, Section 4) or run scripts/01_build_env.R.")
   env <- region_env(REGION)
 }
-REGION_NAME <- REGION$name %||% "Gulf of Maine"
+REGION_NAME <- if (nzchar(REGION$name %||% "")) REGION$name else "Gulf of Maine"
 # Empty stand-ins, so code shared by every source runs unchanged when a built-in source is absent.
 if (!HAS_DMR) med <- list(
   effort = data.table(cell = numeric(), month = integer(), platform = character(), km = numeric(), days = integer()),
@@ -56,6 +56,10 @@ CONN_OUT <- file.path(data_dir, "sources")         # built connector layers
 CONN_INBOX <- file.path(normalizePath(ROOT), "data", "incoming")  # files added through the app's form; a full path, so the
                                                                   # connector also works from scripts/refresh_sources.R
 CONN_EXT <- "\\.(csv|tsv|txt)$"                       # table files the form and folder connectors read
+CLOUD <- cloud_folders()                            # OneDrive, Google Drive, Dropbox, Box and network-share folders found here
+PREFS_FILE <- file.path(data_dir, "prefs.rds")      # this machine's choices kept between visits (where reports are saved)
+prefs <- function() if (file.exists(PREFS_FILE)) tryCatch(readRDS(PREFS_FILE), error = function(e) list()) else list()
+set_pref <- function(...) { p <- modifyList(prefs(), list(...)); dir.create(dirname(PREFS_FILE), showWarnings = FALSE, recursive = TRUE); saveRDS(p, PREFS_FILE) }
 options(shiny.maxRequestSize = 2 * 1024^3)          # uploads up to 2 GB in all (a folder of files); Shiny's default is 5 MB
 `%|NA|%` <- function(a, b) { if (!length(a)) return(b); a <- unname(a); ifelse(is.na(a), b, a) }   # a, or b where a is missing
 
@@ -173,6 +177,12 @@ ink_on <- function(col) {   # white or dark text, whichever contrasts with a bac
 REGION_COL <- c(A = "#440154", B = "#39568C", C = "#1F988B", D = "#7AD151")
 PIN_COL <- "#1d1b2e"
 SEASONS <- list(All = 1:12, Winter = c(12, 1, 2), Spring = 3:5, Summer = 6:8, Autumn = 9:11)
+# Each month's season (1 winter to 4 autumn) and season-year: December belongs to the next year's winter, so winter
+# 2024 is December 2023 to February 2024. A season is drawn at its middle month (January, April, July, October).
+SEASON_NAMES <- c("Winter", "Spring", "Summer", "Autumn")
+M_SEAS <- c(1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 1)[M_MON]
+M_SYEAR <- M_YEAR + (M_MON == 12)
+season_date <- function(sy, s) as.Date(sprintf("%d-%02d-15", sy, c(1, 4, 7, 10)[s]))
 GROUP_COL <- c("Large whales" = "#440154", "Dolphins and porpoises" = "#3E4B89", "Seals" = "#25848E",
                "Sharks, fish and turtles" = "#38B977", "Other" = "#BBDF27")
 DMR_FIRST <- if (HAS_DMR) min(med$effort$month) else NA_integer_
@@ -180,6 +190,10 @@ DMR_FIRST <- if (HAS_DMR) min(med$effort$month) else NA_integer_
 # Named places for quick areas: approximate boxes (lon min, lon max, lat min, lat max) from config/region.yml, ocean
 # cells only.
 PLACES <- REGION$places %||% list()
+# Named places (config/region.yml) as choices for comparisons, next to the marked areas, each with its own color.
+PLACE_CH <- if (length(PLACES)) setNames(paste0("P:", names(PLACES)), names(PLACES)) else character()
+PLACE_COL <- setNames(rep_len(c("#8C6D31", "#7B4173", "#3182BD", "#E6550D", "#31A354", "#843C39", "#5254A3", "#BD9E39", "#AD494A", "#637939"),
+                              length(PLACES)), names(PLACES))
 place_cells <- function(name) {
   if (name == "dmr") return(sort(intersect(unique(med$effort$cell), which(OCEAN))))
   if (name == "eco") return(sort(intersect(unique(eco$tows$cell), which(OCEAN))))
@@ -361,15 +375,33 @@ pal_cols <- function(name, n = 256) {
   # (below the reference) through mid gray (no change) to light (above), so the legend is needed to read the sign.
   if (name == "greys") return(colorRampPalette(c("#f2f2f2", "#111111"))(n))
   if (name == "greys_div") return(colorRampPalette(c("#111111", "#8c8c8c", "#f7f7f7"))(n))
-  if (name == "RdBu") return(colorRampPalette(rev(RColorBrewer::brewer.pal(11, "RdBu")))(n))
-  opt <- c(viridis = "D", inferno = "B", plasma = "C", cividis = "E", mako = "G", magma = "A")[[name]]
-  viridisLite::viridis(n, option = opt, begin = if (opt %in% c("B", "A", "G")) 0.1 else 0, end = if (opt %in% c("B", "A")) 0.95 else 1)
+  if (name == "RdBu") return(colorRampPalette(rev(RColorBrewer::brewer.pal(11, "RdBu")))(n))   # blue (low) - white - red (high)
+  opt <- c(viridis = "D", magma = "A", inferno = "B", plasma = "C", cividis = "E", mako = "G", rocket = "F", turbo = "H")[[name]]
+  viridisLite::viridis(n, option = opt, begin = if (opt %in% c("B", "A", "G", "F")) 0.1 else 0, end = if (opt %in% c("B", "A", "F")) 0.95 else 1)
 }
+# Map color scales offered in the sidebar, by name. Viridis is the default; the others are the rest of the viridis
+# family, a diverging blue-white-red scale, and grayscale for printing. Maps of change (difference from a reference)
+# always use a diverging scale: blue-white-red, or its grayscale form when grayscale is chosen.
+MAP_PALETTES <- c("Viridis" = "viridis", "Magma" = "magma", "Inferno" = "inferno", "Plasma" = "plasma", "Cividis" = "cividis",
+                  "Mako" = "mako", "Rocket" = "rocket", "Turbo" = "turbo", "Blue–white–red" = "RdBu", "Grayscale (for printing)" = "greys")
+pal_css <- function(name) sprintf("linear-gradient(90deg, %s)", paste(substr(pal_cols(name, 7), 1, 7), collapse = ", "))
+PAL_JS <- jsonlite::toJSON(setNames(lapply(unname(MAP_PALETTES), pal_css), unname(MAP_PALETTES)), auto_unbox = TRUE)   # swatches for the picker
+
 month_label <- function(sel) {
   sel <- sort(as.integer(sel))
   for (s in names(SEASONS)) if (setequal(sel, SEASONS[[s]])) return(if (s == "All") "all months" else tolower(s))
   paste(month.abb[sel], collapse = ", ")
 }
+# A position as text with the hemisphere from the sign: 43.10°N, 68.25°W.
+ll_text <- function(lat, lon) sprintf("%.2f°%s, %.2f°%s", abs(lat), ifelse(lat < 0, "S", "N"), abs(lon), ifelse(lon < 0, "W", "E"))
+# What one value of a layer for a place and period is: how its data are pooled over space (the squares) and time
+# (the months). Shown beside every comparison so a number is never read without it.
+value_how <- function(L) switch(L$stat %||% "mean",
+  mean = "the mean of every value in the place and period, all squares and months pooled",
+  sum = , count = "the total over the place and period: every square and month added up",
+  ratio = "a pooled rate: the total over the place and period divided by the total effort",
+  "pooled over the place's squares and the period's months")
+value_short <- function(L) switch(L$stat %||% "mean", mean = "mean of all values", sum = , count = "total", ratio = "pooled rate", "pooled")
 month_label_cap <- function(sel) { x <- month_label(sel); if (x == "all months") "All months" else paste0(toupper(substr(x, 1, 1)), substring(x, 2)) }
 year_label <- function(y) if (y[1] == y[2]) as.character(y[1]) else paste0(y[1], "–", y[2])
 
@@ -399,25 +431,30 @@ sidebar <- bslib::sidebar(
   do.call(bslib::accordion, c(list(
     open = c("Map layer", "Time window"), multiple = TRUE),
     Filter(Negate(is.null), list(
+    uiOutput("sb_empty"),
     bslib::accordion_panel("Map layer",
       selectInput("layer", NULL, choices = NULL),
       uiOutput("layer_source"),
       radioButtons("block", "Square size", BLOCK_SIZES, selected = 1, inline = TRUE),
       if (HAS_DMR) checkboxInput("show_sightings", "Show Maine DMR sightings as dots", FALSE),
-      checkboxInput("grey_map", "Grayscale map colors (for printing)", FALSE)),
+      selectizeInput("map_pal", "Map colors", MAP_PALETTES, selected = "viridis",
+        options = list(render = I(sprintf("{option: function(d, esc) { return '<div class=\"pal-opt\"><span class=\"pal-sw\" style=\"background:' + (%s[d.value] || '') + '\"></span>' + esc(d.label) + '</div>'; },
+                                           item: function(d, esc) { return '<div class=\"pal-opt\"><span class=\"pal-sw\" style=\"background:' + (%s[d.value] || '') + '\"></span>' + esc(d.label) + '</div>'; }}",
+                                           PAL_JS, PAL_JS))))),
     bslib::accordion_panel("Time window",
       uiOutput("when_summary"),
       div(class = "when-label", "Years", span(class = "when-tip", "click a bar for one year, shift-click for a span")),
       uiOutput("year_strip"),
       sliderInput("years", NULL, min = min(YEARS), max = max(YEARS), value = YEARS_START, step = 1, sep = "", width = "100%"),
       uiOutput("year_quick"),
+      checkboxInput("years_follow", "Match the years to the selected layer's data", TRUE),
       div(class = "when-label mt-2", "Months"),
       uiOutput("season_chips"),
       month_boxes),
     if (HAS_DMR) bslib::accordion_panel("Marine mammal options (Maine DMR)",
       selectInput("species", "Species", species_choices(), selected = "grp:Large whales", multiple = TRUE),
       checkboxGroupInput("platform", "Platform", c("Vessel" = "vessel", "Aerial" = "aerial"), selected = c("vessel", "aerial"), inline = TRUE),
-      numericInput("min_km", "Least effort for a rate (km on watch)", value = 10, min = 0, step = 5),
+      numericInput("min_km", "Minimum survey effort in a square (km on watch)", value = 10, min = 0, step = 5),
       helpText("Rates are animals (or sightings) seen on watch per 100 km of track on watch. They are not corrected",
                "for detection: they mix where animals are with how easily they are seen (sea state, platform).",
                "Surveys run March 2024 to June 2026; environment layers end in December 2025.")),
@@ -461,7 +498,7 @@ explore <- div(
       plotly::plotlyOutput("pin_plot", height = 300), report_btn("pin_plot"),
       DT::DTOutput("pin_tbl"), uiOutput("src_pin")),
     if (HAS_DMR) bslib::nav_panel("Sightings",
-      p(class = "small text-muted", "Maine DMR sightings in the time window, for the species and platforms selected, inside the marked areas (or everywhere if none is marked)."),
+      p(class = "small text-muted", "Maine DMR sightings in the time window, for the species and platforms selected, inside the areas marked in Compare places & times → 1 Areas (or everywhere if none is marked)."),
       DT::DTOutput("sightings_tbl"), uiOutput("src_sight"))))))
 )
 
@@ -484,12 +521,12 @@ compare <- div(
                 textInput("area_name", NULL, placeholder = "e.g. Inshore", width = "100%")),
             tags$details(class = "panel-more", tags$summary("📍 Named places"), uiOutput("place_row")),
             tags$details(class = "panel-more hs-box", tags$summary("🔥 Find hotspots"),
-              p(class = "small text-muted mb-1", "Marks the squares with the highest values of a layer in period 1 as areas, one per area."),
+              p(class = "small text-muted mb-1", "Marks the squares with the highest values of a layer, in the sidebar's time window, as areas: one square per area."),
               selectInput("hs_layer", NULL, choices = NULL, width = "100%"),
               div(class = "d-flex gap-2",
                   selectInput("hs_n", "How many", 1:4, selected = 2, width = "50%"),
-                  selectInput("hs_k", "Square size", setNames(BLOCK_SIZES, vapply(BLOCK_SIZES * G$res, deg_text, "")), selected = BLOCK_SIZES[min(2, length(BLOCK_SIZES))], width = "50%")),
-              actionButton("hs_go", "Mark hotspots", class = "btn-sm btn-primary w-100"),
+                  selectInput("hs_k", "Square size", BLOCK_SIZES, selected = BLOCK_SIZES[min(2, length(BLOCK_SIZES))], width = "50%")),
+              actionButton("hs_go", "Mark hotspots (replaces current areas)", class = "btn-sm btn-primary w-100"),
               uiOutput("hs_msg")),
             div(class = "d-flex flex-wrap gap-2 mt-2",
                 actionButton("clear_region", "Clear this area", class = "btn-sm btn-outline-secondary"),
@@ -501,36 +538,40 @@ compare <- div(
         bslib::card(class = "when-card",
           bslib::card_header("Choose the periods"),
           uiOutput("period_a"),
-          sliderInput("years_b", span(span(class = "period-chip pb", "2"), "Period 2: years (same months as period 1)"),
-                      min = min(YEARS), max = max(YEARS), value = c(2015, 2025), step = 1, sep = "", width = "100%"),
-          radioButtons("mode", "The map and the values show",
+          sliderInput("years_b", span(span(class = "period-chip pb", "2"), "Period 2: years to compare with (same months as period 1)"),
+                      min = min(YEARS), max = max(YEARS), value = c(min(YEARS), min(max(YEARS), min(YEARS) + 4)), step = 1, sep = "", width = "100%"),
+          radioButtons("mode", "Show on the step 1 map and in the values beside",
                        c("Period 1" = "mean", "Period 1 minus the long-term average of the same months (anomaly)" = "anom",
-                         "Period 2 minus period 1 (change)" = "change"))),
+                         "Period 1 minus period 2 (change since period 2)" = "change"))),
         bslib::card(class = "results-card",
           bslib::card_header("Values in each area"),
           uiOutput("results_list"),
-          div(class = "mt-2", actionLink("go_answer", "Next: compare them →", class = "fw-semibold"))))),
-    bslib::nav_panel(span(span(class = "step-no", "3"), "Answer"), value = "answer",
+          div(class = "mt-2", actionLink("go_answer", "Next: 3 Compare →", class = "fw-semibold"))))),
+    # Step 3: the question and its answer, then one chart card: this comparison drawn six ways, and the wider views
+    # (over time, seasonal cycle, layers and areas, relationship, area profiles).
+    bslib::nav_panel(span(span(class = "step-no", "3"), "Compare"), value = "answer",
       bslib::card(class = "answer-card",
       div(class = "ask",
             span(class = "ask-w", "Compare"), selectInput("cmp_layer", NULL, choices = NULL, width = "250px"),
             span(class = "ask-w", "for"),
             selectizeInput("cmp_sel", NULL, choices = NULL, multiple = TRUE, width = "330px",
-                           options = list(plugins = list("remove_button"), placeholder = "places: the whole map, areas, sightings")),
+                           options = list(plugins = list("remove_button"), placeholder = "places: the whole map, areas, named places")),
             span(class = "ask-w", "in"),
             selectizeInput("cmp_per", NULL, choices = NULL, multiple = TRUE, width = "300px",
                            options = list(plugins = list("remove_button"), placeholder = "periods")),
             span(class = "ask-w", "against"), selectInput("cmp_ref", NULL, choices = NULL, width = "250px")),
-        uiOutput("cmp_out"),
-        bslib::layout_columns(col_widths = c(6, 6), uiOutput("cmp_table"), plotly::plotlyOutput("cmp_plot", height = 280)),
+        radioButtons("cmp_split", "Break down by", c("Season" = "season", "Month" = "month", "Whole period" = "none"), inline = TRUE),
+        bslib::layout_columns(col_widths = c(7, 5), div(uiOutput("cmp_out"), uiOutput("cmp_sure")), uiOutput("cmp_table")),
         uiOutput("src_cmp"),
-        div(class = "d-flex flex-wrap gap-2 mt-1", actionButton("cmp_report", "＋ Add result to report", class = "btn-sm btn-outline-primary"),
-            report_btn("cmp_plot")))),
-    bslib::nav_panel(span(span(class = "step-no", "4"), "Charts"), value = "charts",
+        div(class = "d-flex flex-wrap gap-2 mt-1", actionButton("cmp_report", "＋ Add result to report", class = "btn-sm btn-outline-primary"))),
       bslib::navset_card_pill(id = "tabs", full_screen = TRUE,
+        bslib::nav_panel("This comparison",
+          radioButtons("cmp_chart", NULL, c("Values" = "bars", "Dots" = "dots", "Difference from reference" = "diff",
+                       "Spread across squares" = "spread", "Through the year" = "year_mon", "Year by year" = "years"), inline = TRUE),
+          plotly::plotlyOutput("cmp_plot", height = 400), report_btn("cmp_plot")),
         bslib::nav_panel("Over time",
           div(class = "d-flex flex-wrap gap-4 small",
-              radioButtons("ts_step", NULL, c("Monthly" = "month", "Yearly (mean of the selected months)" = "year"), inline = TRUE),
+              radioButtons("ts_step", NULL, c("Month by month" = "month", "Season by season (each season of each year)" = "season"), inline = TRUE),
               checkboxInput("ts_anom", "As anomaly (minus each area's mean for that calendar month)", FALSE),
               checkboxInput("ts_whole", "Include the whole map", TRUE)),
           plotly::plotlyOutput("ts_plot", height = 360), uiOutput("src_ts"), report_btn("ts_plot")),
@@ -550,7 +591,7 @@ compare <- div(
               div(selectInput("ml_q", "Range", width = "240px", selected = "0.1",
                               c("Middle 50% (25th–75th percentile)" = "0.25", "Middle 80% (10th–90th)" = "0.1",
                                 "Middle 90% (5th–95th)" = "0.05", "Full range (lowest–highest)" = "0")),
-                  conditionalPanel("input.ml_view == 'time'", radioButtons("ml_step", NULL, c("Monthly" = "month", "Yearly" = "year"), inline = TRUE)))),
+                  conditionalPanel("input.ml_view == 'time'", radioButtons("ml_step", NULL, c("Month by month" = "month", "Season by season" = "season"), inline = TRUE)))),
           uiOutput("ml_note"),
           uiOutput("ml_plot_ui"),
           uiOutput("ml_tbl"), uiOutput("src_ml"), report_btn("ml_plot")),
@@ -558,7 +599,7 @@ compare <- div(
           div(class = "d-flex flex-wrap gap-3 small",
               selectInput("rel_x", "Across (x)", choices = NULL, width = "260px"),
               selectInput("rel_y", "Up (y)", choices = NULL, width = "260px"),
-              radioButtons("rel_kind", "Chart", c("Binned: y within bins of x" = "bin", "Scatter: every square and month" = "scatter"), width = "240px"),
+              radioButtons("rel_kind", "Chart", c("Average of y for ranges of x" = "bin", "Scatter: every square and month" = "scatter"), width = "240px"),
               numericInput("rel_bins", "Bins", 8, min = 3, max = 20, width = "90px")),
           uiOutput("rel_note"),
           plotly::plotlyOutput("rel_plot", height = 380), uiOutput("src_rel"), report_btn("rel_plot")),
@@ -576,14 +617,26 @@ report_tab <- div(class = "container-lg py-3", style = "max-width: 1000px",
       "Reorder them, add a note under each, then download the report as a web page (it opens in any browser) or a Word ",
       "document, or print it and save as PDF. The report holds pictures of the charts and the results in words; it contains no data tables."),
     bslib::layout_columns(col_widths = c(7, 5),
-      textInput("rep_title", "Title", "Gulf of Maine: comparison report", width = "100%"),
+      textInput("rep_title", "Title", sprintf("%s: comparison report", REGION_NAME), width = "100%"),
       textInput("rep_author", "Prepared by", "", width = "100%")),
     textAreaInput("rep_intro", "Introduction (optional)", rows = 2, width = "100%"),
     div(class = "d-flex flex-wrap gap-2",
         downloadButton("rep_dl", "Download report (web page)", class = "btn-primary"),
         downloadButton("rep_docx", "Download report (Word)", class = "btn-primary"),
         actionButton("rep_print", "Print or save as PDF", class = "btn-outline-primary"),
-        actionButton("rep_clear", "Remove everything", class = "btn-outline-secondary ms-auto"))),
+        actionButton("rep_clear", "Remove everything", class = "btn-outline-secondary ms-auto")),
+    tags$details(class = "mt-3 rep-save", tags$summary("Save to a cloud folder or server"),
+      div(class = "d-flex flex-wrap gap-2 align-items-end mt-2",
+        div(style = "flex:2; min-width: 14rem", selectInput("rep_dest", "Where", c(if (length(CLOUD)) setNames(CLOUD, names(CLOUD)),
+            "A folder on this computer" = "local", "A server (SFTP)" = "server"), selected = prefs()$rep_dest, width = "100%")),
+        div(style = "flex:3; min-width: 14rem", textInput("rep_dest_path", "Folder", prefs()$rep_dest_path %||% "", width = "100%",
+            placeholder = "Reports  (inside the chosen place; a full path for a folder on this computer)")),
+        conditionalPanel("input.rep_dest == 'server'", style = "flex:2; min-width: 12rem",
+          textInput("rep_host", "Server", prefs()$rep_host %||% "", placeholder = "user@host", width = "100%")),
+        actionButton("rep_save", "Save web page and Word document", class = "btn-outline-primary mb-3")),
+      div(class = "form-text", "Both files are written there with today's date in the name. A cloud folder is uploaded by its ",
+          "sync app. A report with private data goes only where your organization allows those data."),
+      uiOutput("rep_save_msg"))),
   uiOutput("rep_items"))
 
 data_tab <- div(class = "container-lg py-3",
@@ -602,17 +655,44 @@ data_tab <- div(class = "container-lg py-3",
       div(
         radioButtons("cs_type", "1. Where are the data?", c(
           "Upload files or a folder" = "upload",
-          "File path" = "path",
-          "Web address (URL)" = "url",
+          "Cloud or network folder (OneDrive, Google Drive, Dropbox, shared drive)" = "cloud",
+          "File path on this computer" = "path",
+          "Web address or share link" = "url",
+          "Server (SFTP, with an SSH key)" = "server",
           "Download: Copernicus Marine (free account)" = "datamatch",
-          "Download: NOAA satellite, ERDDAP (no account)" = "erddap")),
+          "Download: NOAA satellite, ERDDAP (no account)" = "erddap",
+          "Download: OBIS species records (no account)" = "obis")),
         conditionalPanel("input.cs_type == 'upload'",
           uiOutput("cs_up_inputs"),   # the file and folder pickers; drawn anew by Clear
           div(class = "d-flex align-items-center gap-2 mb-1",
             actionButton("cs_clear", "Clear", class = "btn-sm btn-outline-secondary", title = "Remove the chosen files and start again"),
             uiOutput("cs_up_note", inline = TRUE)),
+          if (length(CLOUD)) selectInput("cs_up_dest", "Keep the files in", c("This app's data folder" = "", setNames(CLOUD, names(CLOUD))), width = "100%"),
           div(class = "form-text mb-2", "Files of one layout: the same columns in each. Only .csv, .tsv and .txt files are kept; ",
-              "identical files are kept once. They are copied into the app's data/incoming/ folder, where later files are picked up.")),
+              "identical files are kept once. They are copied into ", if (length(CLOUD)) "the folder chosen above (in a cloud folder: ",
+              if (length(CLOUD)) tags$code("Sea Data Explorer/<name>"), if (length(CLOUD)) "), " else "the app's data/incoming/ folder, ",
+              "where later files saved there are picked up.")),
+        conditionalPanel("input.cs_type == 'cloud'",
+          if (!length(CLOUD)) div(class = "alert alert-secondary py-2 small", "No OneDrive, Google Drive, Dropbox or Box folder, and no network ",
+            "drive, was found on this computer. Install the provider's sync app and sign in (its folder then appears here), ",
+            "connect the network drive in Finder or File Explorer, or use ", tags$em("File path on this computer"), ".")
+          else tagList(
+            selectInput("cs_cloud_root", NULL, CLOUD, width = "100%"),
+            uiOutput("cs_cloud_where"),
+            selectInput("cs_cloud_item", NULL, NULL, selectize = FALSE, size = 8, width = "100%"),
+            div(class = "form-text mb-2", "Choose a file, or keep ", tags$em("every table file in this folder"), ". A folder name ",
+                "opens it. Files are read where they are; files the sync app adds or updates later are picked up. Files kept ",
+                "online only are downloaded by the sync app when read."))),
+        conditionalPanel("input.cs_type == 'server'",
+          div(class = "d-flex gap-2",
+            div(style = "flex:3", textInput("cs_host", "Server", placeholder = "user@data.example.org")),
+            div(style = "flex:1", numericInput("cs_port", "Port", 22, min = 1, max = 65535))),
+          textInput("cs_rpath", "File or folder on the server", placeholder = "/data/surveys/ or /data/surveys/2025.csv", width = "100%"),
+          textInput("cs_key", "SSH key file (optional)", placeholder = "~/.ssh/id_ed25519; blank: your usual keys", width = "100%"),
+          div(class = "d-flex align-items-center gap-2 mb-1",
+            actionButton("cs_srv_test", "Look on the server", class = "btn-sm btn-outline-primary"), uiOutput("cs_srv_note", inline = TRUE)),
+          div(class = "form-text mb-2", "Files are fetched with SFTP and an SSH key; passwords are not used or stored. ",
+              "Set up the key once (setup guide, Section 6.6). The server is checked for changed files like any other source.")),
         conditionalPanel("input.cs_type == 'path'", textInput("cs_path", NULL, placeholder = "/full/path/to/file.csv or /full/path/to/folder"),
           div(class = "form-text mb-2", "A file or folder on the computer running the app. It is read where it is, and changes to it are picked up.")),
         conditionalPanel("input.cs_type == 'datamatch'",
@@ -644,12 +724,29 @@ data_tab <- div(class = "container-lg py-3",
                 "No account is needed. MUR sea surface temperature takes about 2 seconds a day downloaded (a year of every day: about ",
                 "12 minutes); VIIRS chlorophyll well under a second. The download runs in the background.")),
           div(class = "form-text mb-2", "Satellite SST is the temperature just below the surface skin and reads somewhat cooler than a model's top layer.")),
-        conditionalPanel("input.cs_type == 'url'", textInput("cs_url", NULL, placeholder = "https://…/data.csv"),
+        conditionalPanel("input.cs_type == 'obis'",
+          selectizeInput("cs_obis_taxa", "Species or groups (scientific names)", NULL, multiple = TRUE, width = "100%",
+                         options = list(create = TRUE, plugins = list("remove_button"), persist = FALSE,
+                                        placeholder = "Type a name and press Enter, e.g. Eubalaena glacialis or Calanus")),
+          sliderInput("cs_obis_years", "Years", min = as.integer(format(min(MONTHS), "%Y")), max = as.integer(format(max(MONTHS), "%Y")),
+                      value = range(as.integer(format(MONTHS, "%Y"))), step = 1, sep = "", width = "100%"),
+          div(class = "d-flex align-items-center gap-2 mb-1",
+            actionButton("cs_obis_test", "Check OBIS", class = "btn-sm btn-outline-primary"), uiOutput("cs_obis_note", inline = TRUE)),
+          div(class = "form-text mb-2", "Occurrence records from the Ocean Biodiversity Information System (obis.org), over the ",
+              "whole map area. A genus or family includes every species under it; common names are not recognized. Each name ",
+              "becomes a layer of how many records fall in each square and month. The download runs in the background and is ",
+              "repeated every 30 days to pick up newly published datasets."),
+          div(class = "form-text mb-2", "OBIS holds presence records from many surveys and collections: more records in a square ",
+              "can mean more sampling there, not more animals. Compare places and years with that in mind.")),
+        conditionalPanel("input.cs_type == 'url'", textInput("cs_url", NULL, placeholder = "https://…/data.csv, or a OneDrive, Dropbox or Google Drive share link", width = "100%"),
+                         div(class = "form-text mb-2", "A share link must be open to anyone with the link. For a file shared only within ",
+                             "your organization, use its synced folder instead (", tags$em("Cloud or network folder"), ")."),
                          numericInput("cs_minutes", "Fetch again every (minutes), if the server gives no change marker", 60, min = 5)),
         tags$label(class = "form-label fw-semibold", "2. Describe it"),
         textInput("cs_name", NULL, placeholder = "Name, e.g. Acoustic detections 2025"),
         textInput("cs_provider", NULL, placeholder = "Provider, e.g. Gulf of Maine Research Institute"),
         radioButtons("cs_access", NULL, c("Public" = "public", "Private: keep on this machine" = "private"), inline = TRUE),
+        uiOutput("cs_priv_note"),
         tags$label(class = "form-label fw-semibold", "3. Columns and layers"),
         uiOutput("cs_cols"),
         actionButton("cs_save", "Connect this source", class = "btn-primary mt-2"),
@@ -689,27 +786,32 @@ help_tab <- div(class = "container-lg py-3", style = "max-width: 900px",
     p("The app has two working tabs that share the sidebar on the left. ", tags$b("Explore"), " is for looking at one layer; ",
       tags$b("Compare places & times"), " is for comparing areas and periods."),
     tags$ol(
-      tags$li(tags$b("Pick a layer"), " in the sidebar (Map layer). The colored label under it names its source."),
-      tags$li(tags$b("Choose when"), " in the sidebar (Time window). The box at the top states the window in words. Each bar ",
+      if (!(HAS_ENV || HAS_DMR || HAS_ECO)) tags$li(tags$b("Connect data"), " (Data tab → Add a data source). Until a source is connected, the map has no layers."),
+      tags$li(tags$b("Pick a layer"), " (sidebar → Map layer). The colored label under it names its source."),
+      tags$li(tags$b("Choose when"), " (sidebar → Time window). The box at the top states the window in words. Each bar ",
               "is a year, taller where more months have data: click a bar for one year, or shift-click a second bar for a ",
               "span. The shortcuts (Latest year, Last 5 years, ...) and the slider set years too. The month buttons pick ",
               "months; the season shortcuts fill them in."),
       tags$li(tags$b("Explore:"), " hover a square for its value; click a square to see its whole history below the map, ",
               "with the months in the window highlighted."),
-      tags$li(tags$b("Mark areas"), " (Compare places & times, step 1, Areas). An area is a set of squares treated as one ",
+      tags$li(tags$b("Mark areas"), " (Compare places & times → 1 Areas). An area is a set of squares treated as one ",
               "place, such as Jordan Basin. Pick an area (A, B, C, D) in the panel beside the map, then drag a box across the ",
               "map: the squares it covers join that area. Click a single square to add or remove it. ", tags$em("Erase"),
               " removes squares from any area; ", tags$em("Move map"), " pans the map; ", tags$em("Reset"), " clears every area ",
               "(with Undo). ", tags$em("📍 Named places"), " marks known places in one click (several can be combined in one ",
               "area). ", tags$em("🔥 Find hotspots"), " marks the squares with the highest values of a layer in period 1, such ",
               "as large-whale sightings per 100 km, as areas A, B, ...; hotspots never touch each other."),
-      tags$li(tags$b("Choose periods"), " (step 2, Periods). Period 1 is the sidebar's time window; period 2 is a second span ",
+      tags$li(tags$b("Choose periods"), " (Compare places & times → 2 Periods). Period 1 is the sidebar's time window, which matches the years of the selected layer's data unless ",
+              tags$em("Match the years to the selected layer's data"), " is unticked; period 2 is a second span ",
               "of years with the same months. The map and values show period 1, its anomaly (period 1 minus the long-term mean ",
-              "of the same months), or the change (period 2 minus period 1). Beside it, one line per area gives its value."),
-      tags$li(tags$b("Get the answer"), " (step 3, Answer). The question reads as a sentence: compare a layer for places in ",
+              "of the same months), or the change since period 2 (period 1 minus period 2). Beside it, one line per area gives its value."),
+      tags$li(tags$b("Compare"), " (Compare places & times → 3 Compare). The question reads as a sentence: compare a layer for places in ",
               "periods against a reference. The layer may differ from the map's, so whale hotspots can be compared by sea ",
-              "temperature. Each place and period is set against the reference in words, a table and a chart."),
-      tags$li(tags$b("Charts"), " (step 4). ", tags$em("Over time"), " and ", tags$em("Seasonal cycle"), " plot each area, ",
+              "temperature. Places include the marked areas and the region's named places. The answer is broken down by season ",
+              "(default) or by month, or given for the whole period, and set against the reference in words, a table and a chart. ",
+              "The chart can be switched between values, dots, differences from the reference, the spread across squares, the ",
+              "months through the year, and year by year."),
+      tags$li(tags$b("Charts"), " (below the answer in 3 Compare). ", tags$em("Over time"), " and ", tags$em("Seasonal cycle"), " plot each area, ",
               tags$em("Layers & areas"), " draws up to four layers for several areas in one figure with the range of values ",
               "(middle 50%, 80%, 90%, or lowest to highest), ", tags$em("Relationship"), " plots one layer against another, and ",
               tags$em("Area profiles"), " lists every layer at once."),
@@ -759,25 +861,40 @@ help_tab <- div(class = "container-lg py-3", style = "max-width: 900px",
 asset <- function(f) sprintf("%s?v=%d", f, as.integer(file.mtime(file.path("www", f))))
 
 ui <- bslib::page_navbar(
-  title = span(class = "brand", tags$img(src = "whale.svg", class = "brand-logo", alt = ""), "Sea data explorer"), id = "nav",
-  window_title = "Sea data explorer",
+  # The title with the whale diving below a wave line under it (whale.svg: C. H. Ross's right whale drawing).
+  title = span(class = "brand", span(class = "brand-text", "Sea Data Explorer"),
+    span(class = "brand-water", span(class = "sea-wide"),   # the sea: a wave line and water across the whole header
+      HTML('<svg class="brand-sea" viewBox="0 0 210 36" aria-hidden="true">
+      <g transform="translate(123 21) rotate(19) translate(-31 -11.4)"><image href="whale.svg" width="62" height="22.8"/></g>
+      <circle cx="144" cy="13" r="1.4" fill="none" stroke="#e3eef9" stroke-opacity="0.75" stroke-width="0.7"/>
+      <circle cx="141" cy="9.5" r="1" fill="none" stroke="#e3eef9" stroke-opacity="0.65" stroke-width="0.6"/></svg>'))), id = "nav",
+  window_title = "Sea Data Explorer",
   theme = bslib::bs_theme(version = 5, bg = "#ffffff", fg = "#1d1b2e", primary = VIR[3], secondary = "#6b6880",
                           success = VIR[5], info = VIR[4], warning = "#C9A800", danger = "#B3261E",
                           base_font = bslib::font_collection("Inter", "-apple-system", "BlinkMacSystemFont", "Segoe UI", "Roboto", "Helvetica Neue", "Arial", "sans-serif"),
                           "body-bg" = "#f4f4f8", "border-radius" = "0.6rem", "card-border-color" = "transparent",
-                          "navbar-bg" = VIR[1], "link-color" = VIR[3], "font-size-base" = "0.92rem"),
+                          "navbar-bg" = "#4a3d7a", "link-color" = VIR[3], "font-size-base" = "0.92rem"),
   fillable = FALSE, sidebar = sidebar,
   header = tagList(tags$head(tags$link(rel = "icon", type = "image/svg+xml", href = "whale-icon.svg"),
                                 tags$link(rel = "stylesheet", href = asset("tour.css")), tags$link(rel = "stylesheet", href = asset("explorer.css")),
                                 tags$script(HTML(sprintf("window.SEA_DATA = %s;", jsonlite::toJSON(list(region = REGION_NAME, builtin = HAS_ENV && HAS_DMR && HAS_ECO), auto_unbox = TRUE)))),
                                 tags$script(src = asset("explorer.js"), defer = NA), tags$script(src = asset("tour.js"), defer = NA)), tags$style(HTML(
-    "/* navbar: a band of the discrete viridis steps */
-     .navbar {background: linear-gradient(90deg, #440154 0%, #46337E 22%, #365C8D 45%, #277F8E 65%, #1FA187 85%, #4AC16D 100%) !important;
+    "/* navbar: soft purple fading to light blue */
+     .navbar {background: linear-gradient(90deg, #4a3d7a 0%, #575a99 32%, #6c84ba 64%, #a9cbe9 100%) !important;
               box-shadow: 0 2px 8px rgba(29,27,46,0.25); border: none;}
      .navbar .nav-link {color: rgba(255,255,255,0.8) !important; font-weight: 500;}
-     .navbar .nav-link.active, .navbar .nav-link:hover {color: #fff !important; box-shadow: inset 0 -3px 0 #FDE725;}
-     .brand {display: inline-flex; align-items: center; gap: 0.55rem; color: #fff; font-weight: 700; letter-spacing: 0.01em;}
-     .brand-logo {height: 36px; margin: -6px 0; width: auto; filter: drop-shadow(0 1px 1px rgba(0,0,0,0.25));}
+     .navbar .nav-link.active, .navbar .nav-link:hover {color: #fff !important; box-shadow: inset 0 -3px 0 #cfe4f6;}
+     .brand {display: inline-flex; flex-direction: column; align-items: flex-start; color: #fff; font-weight: 700; letter-spacing: 0.01em; line-height: 1.1;}
+     .navbar {overflow: hidden;}
+     .brand-water {display: block;}
+     .brand-sea {width: 210px; height: 36px; margin: 0 0 -6px; display: block; position: relative; z-index: 1;}
+     .sea-wide {position: absolute; left: 0; right: 0; height: 64px; pointer-events: none; z-index: 0;
+       background: url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 240 10'%3E%3Cpath d='M0 6 C4.4 6 5.9 3.8 9.9 3.8 C13.6 3.8 16.3 6.5 22.0 6 C28.8 6 31.2 2.6 37.3 2.6 C43.1 2.6 47.2 6.8 56.0 6 C59.6 6 60.9 4.5 64.1 4.5 C67.2 4.5 69.3 6.4 74.0 6 C82.2 6 85.1 3.1 92.5 3.1 C99.4 3.1 104.3 6.7 115.0 6 C120.2 6 122.0 4.0 126.7 4.0 C131.1 4.0 134.2 6.5 141.0 6 C147.2 6 149.4 2.9 154.9 2.9 C160.2 2.9 163.9 6.8 172.0 6 C176.0 6 177.4 4.7 181.0 4.7 C184.4 4.7 186.8 6.3 192.0 6 C201.6 6 205.0 3.4 213.6 3.4 C221.8 3.4 227.5 6.7 240.0 6 V10 H0Z' fill='%23cfe4f6' fill-opacity='0.24'/%3E%3Cpath d='M0 6 C4.4 6 5.9 3.8 9.9 3.8 C13.6 3.8 16.3 6.5 22.0 6 C28.8 6 31.2 2.6 37.3 2.6 C43.1 2.6 47.2 6.8 56.0 6 C59.6 6 60.9 4.5 64.1 4.5 C67.2 4.5 69.3 6.4 74.0 6 C82.2 6 85.1 3.1 92.5 3.1 C99.4 3.1 104.3 6.7 115.0 6 C120.2 6 122.0 4.0 126.7 4.0 C131.1 4.0 134.2 6.5 141.0 6 C147.2 6 149.4 2.9 154.9 2.9 C160.2 2.9 163.9 6.8 172.0 6 C176.0 6 177.4 4.7 181.0 4.7 C184.4 4.7 186.8 6.3 192.0 6 C201.6 6 205.0 3.4 213.6 3.4 C221.8 3.4 227.5 6.7 240.0 6' fill='none' stroke='%23d7e6f5' stroke-width='1.2' stroke-opacity='0.8'/%3E%3C/svg%3E\") repeat-x 0 0 / 240px 10px,
+                   linear-gradient(to bottom, transparent 10px, rgba(207,228,246,0.24) 10px, rgba(207,228,246,0.03) 100%);
+       -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 45%, rgba(0,0,0,0.35) 100%);
+               mask-image: linear-gradient(90deg, #000 0%, #000 45%, rgba(0,0,0,0.35) 100%);}
+     .brand-text, .navbar-nav, .navbar .tour-start, .navbar-toggler {position: relative; z-index: 1;}
+     @media (min-width: 992px) {.navbar > .container-fluid {align-items: flex-start;} .navbar-nav {margin-top: -0.35rem;}}
      .brand-mark {width: 26px; height: 18px; border-radius: 4px;
                   background: linear-gradient(90deg, #440154 0 12.5%, #46337E 0 25%, #365C8D 0 37.5%, #277F8E 0 50%, #1FA187 0 62.5%, #4AC16D 0 75%, #9FDA3A 0 87.5%, #FDE725 0);
                   box-shadow: 0 0 0 2px rgba(255,255,255,0.85);}
@@ -832,27 +949,33 @@ server <- function(input, output, session) {
     for (i in seq_along(out)) { b <- out[[i]]; sp <- b$spec
       assign(paste0("c:", b$id), list(short = sp$short %||% sp$name, col = CONN_COLS[(i - 1) %% length(CONN_COLS) + 1],
         provider = sp$provider %||% "", what = sp$what %||% sp$name,
-        product = if (identical(sp$source$type, "datamatch")) paste("datamatch:", paste(unlist(sp$source$vars), collapse = ", "))
+        product = if (identical(sp$source$type, "obis")) paste("OBIS:", paste(unlist(sp$source$taxa), collapse = ", "))
+                  else if (identical(sp$source$type, "datamatch")) paste("datamatch:", paste(unlist(sp$source$vars), collapse = ", "))
                   else basename(sp$source$path %||% sp$source$url %||% ""),
         res = if (identical(sp$source$type, "datamatch")) sprintf("Downloaded fields averaged%s to %s squares, monthly",
                     if (identical(sp$source$service, "erddap")) (if ((sp$source$step_days %||% 1) == 1) " (every day)" else sprintf(" (every %s day)", c("3" = "3rd", "5" = "5th", "10" = "10th")[as.character(sp$source$step_days)] %|NA|% paste0(sp$source$step_days, "th"))) else " or interpolated", CELL_TEXT)
+              else if (identical(sp$source$type, "obis")) sprintf("Each OBIS occurrence record placed in its %s square, by the middle of its event date", CELL_TEXT)
               else sprintf("Each record placed in its %s square", CELL_TEXT),
         dates = if (isTRUE(sp$static)) "Does not change with time" else if (length(b$dates)) paste(format(b$dates, "%b %Y"), collapse = " – ") else "no data yet",
         use = sp$use %||% if (identical(sp$access, "private")) "Private" else "Public", private = identical(sp$access, "private"),
-        file = sp$source$path %||% sp$source$url %||%
+        file = if (identical(sp$source$type, "server")) paste0(sp$source$host, ":", sp$source$path)
+               else if (identical(sp$source$type, "obis")) sprintf("api.obis.org: %s, %s", paste(unlist(sp$source$taxa), collapse = ", "), paste(unique(range(unlist(sp$source$years))), collapse = "–"))
+               else sp$source$path %||% sp$source$url %||%
                sprintf("%s: %s, %s", if (identical(sp$source$service, "erddap")) paste("ERDDAP", sp$source$dataset) else "Copernicus Marine", paste(unlist(sp$source$vars), collapse = ", "), paste(unique(range(unlist(sp$source$years))), collapse = "–"))),
         envir = CONN_REG) }
     setNames(out, vapply(out, `[[`, "", "id"))
   }
   conns <- reactiveVal(load_conns())
-  conn_sig <- function() { f <- list.files(CONN_OUT, pattern = "\\.rds$", full.names = TRUE); paste(f, file.info(f)$mtime, collapse = "|") }
+  conn_sig <- function() { f <- list.files(CONN_OUT, pattern = "\\.rds$", full.names = TRUE); i <- file.info(f)   # sizes and sub-second times:
+    paste(f, i$size, sprintf("%.3f", as.numeric(i$mtime)), collapse = "|") }                                     # a quick build can end in the same second
   last_sig <- conn_sig()
   conn_refresh <- function(force = FALSE) {
     r <- tryCatch(refresh_sources(CONN_DIR, G, MONTHS, CONN_OUT, force = force, background = TRUE, root = ROOT), error = function(e) NULL)
     sig <- conn_sig()
     if (!identical(sig, last_sig)) { last_sig <<- sig; conns(load_conns())
       ch <- if (!is.null(r)) r[action != "unchanged"] else NULL
-      if (length(ch) && nrow(ch)) showNotification(paste("Updated:", paste(sprintf("%s (%s)", ch$id, ch$action), collapse = ", ")),
+      if (length(ch) && nrow(ch)) showNotification(paste("Data sources changed:", paste(sprintf("%s (%s)", vapply(ch$id, function(i) conns()[[i]]$spec$name %||% i, ""),
+                                                   c(built = "updated", fetching = "downloading", error = "error")[ch$action] %|NA|% ch$action), collapse = ", ")),
                                                    type = if (any(ch$action == "error")) "warning" else "message", duration = 6) }
     r
   }
@@ -878,13 +1001,15 @@ server <- function(input, output, session) {
   no_data_note <- function() if (!length(all_layers()))
     div(class = "alert alert-info d-flex flex-wrap align-items-center gap-3 mb-3",
         div(class = "flex-grow-1", tags$b("No data connected yet."), br(),
-            "Open the Data tab and use Add a data source to connect a file, a folder or a web address. ",
+            "Connect a file, a folder, a web address, a cloud folder or a server: Data tab → Add a data source. ",
             "The setup guide (", tags$code("docs/01-setup-and-data-sources.md"), ") explains how to prepare environmental fields, ",
             "plankton samples and whale surveys so they appear here as map layers."),
         actionButton("go_data", "Open the Data tab", class = "btn-primary btn-sm"))
   output$no_data <- renderUI(no_data_note())
+  output$sb_empty <- renderUI(if (!length(all_layers())) div(class = "small text-muted mb-2", "Connect a data source (Data tab → Add a data source) to use these controls."))
   output$no_data_cmp <- renderUI(no_data_note())
   observeEvent(input$go_data, bslib::nav_select("nav", "Data"))
+  want_layer <- reactiveVal(NULL)   # a layer to show once it is in the list (the first layer of a source just connected)
   layer_choices <- reactive({
     L <- all_layers(); if (!length(L)) return(list())
     g <- vapply(L, `[[`, "", "group")
@@ -895,7 +1020,8 @@ server <- function(input, output, session) {
     ids <- unlist(ch, use.names = FALSE)
     # Keep the current choice if it still exists, else the preferred default, else the n-th layer in the list.
     keep <- function(v, default, n = 1) if (!is.null(v) && nzchar(v) && v %in% ids) v else if (default %in% ids) default else ids[min(n, length(ids))]
-    updateSelectInput(session, "layer", choices = ch, selected = keep(isolate(input$layer), "env:sst"))
+    w <- isolate(want_layer()); if (!is.null(w) && w %in% ids) { want_layer(NULL); cur <- w } else cur <- isolate(input$layer)
+    updateSelectInput(session, "layer", choices = ch, selected = keep(cur, "env:sst"))
     updateSelectInput(session, "rel_x", choices = ch, selected = keep(isolate(input$rel_x), "env:sst"))
     updateSelectInput(session, "rel_y", choices = ch, selected = keep(isolate(input$rel_y), "dmr:rate", 2))
   })
@@ -926,7 +1052,7 @@ server <- function(input, output, session) {
     }
     list(num = dense(t$cell, t$month, t$num), den = if (L$stat == "sum") matrix(1, NCELL, NM) else dense(t$cell, t$month, t$den))
   }
-  min_den <- function(id) if (startsWith(id, "dmr:") && id != "dmr:effort") max(0, input$min_km %||% 0) else 0
+  min_den <- function(id) if (startsWith(id, "dmr:") && id != "dmr:effort") max(0, input$min_km %|NA|% 0) else 0   # an emptied box counts as 0
   # A layer can vanish while selected (its connected source removed): fall back to sea surface temperature.
   layer <- reactive({ req(input$layer); L <- all_layers()[[input$layer]]
     if (is.null(L)) { ids <- names(all_layers()); if (length(ids)) updateSelectInput(session, "layer", selected = ids[1]); req(FALSE) }
@@ -955,6 +1081,12 @@ server <- function(input, output, session) {
   })
   observeEvent(input$year_set, updateSliderInput(session, "years", value = as.integer(unlist(input$year_set))))
   data_years <- reactive({ h <- layer_has(); if (!any(h)) range(YEARS) else range(M_YEAR[h]) })
+  # With "Match the years to the selected layer's data" on, choosing a layer (or new data arriving for it) sets the
+  # years to the first and last year it has data. Not at start-up, so the opening window stays as configured.
+  observeEvent(list(data_years(), input$years_follow), {
+    if (isTRUE(input$years_follow) && !identical(as.integer(input$years), as.integer(data_years())))
+      updateSliderInput(session, "years", value = data_years())
+  }, ignoreInit = TRUE)
 
   output$when_summary <- renderUI({
     i <- idx_a(); n <- sum(layer_has()[i]); L <- layer()
@@ -978,7 +1110,7 @@ server <- function(input, output, session) {
   output$year_quick <- renderUI({
     r <- data_years(); last <- r[2]
     q <- list(`Latest year` = c(last, last), `Last 5 years` = c(max(r[1], last - 4), last),
-              `Last 10 years` = c(max(r[1], last - 9), last), `All years` = r)
+              `Last 10 years` = c(max(r[1], last - 9), last), `All years with data` = r)
     div(class = "chip-row", lapply(names(q), function(nm) {
       v <- q[[nm]]
       tags$button(type = "button", class = paste("chip", if (all(v == input$years)) "on"), title = year_label(v),
@@ -990,7 +1122,7 @@ server <- function(input, output, session) {
     div(class = "chip-row", lapply(names(SEASONS), function(s)
       tags$button(type = "button", class = paste("chip", if (setequal(ms, SEASONS[[s]])) "on"),
                   title = paste(month.abb[SEASONS[[s]]], collapse = " "),
-                  onclick = send("season_pick", sprintf("'%s'", s)), if (s == "All") "All year" else s)))
+                  onclick = send("season_pick", sprintf("'%s'", s)), if (s == "All") "All months" else s)))
   })
   output$period_a <- renderUI({
     div(class = "period-a", span(class = "period-chip pa", "1"),
@@ -1015,7 +1147,7 @@ server <- function(input, output, session) {
   map_vals <- reactive({
     if (input$mode == "mean") return(ex_vals())
     L <- layer(); C <- layer_cube(); id <- input$layer; a <- square_vals(C, L, idx_a(), id)
-    v <- if (input$mode == "anom") a - square_vals(C, L, idx_clim(), id) else square_vals(C, L, idx_b(), id) - a
+    v <- if (input$mode == "anom") a - square_vals(C, L, idx_clim(), id) else a - square_vals(C, L, idx_b(), id)
     if (isTRUE(L$static)) v[] <- NA
     v
   })
@@ -1024,8 +1156,8 @@ server <- function(input, output, session) {
     L <- layer()
     switch(input$mode, mean = sprintf("%s (%s): %s", L$label, L$units, win_text()),
            anom = sprintf("%s anomaly (%s): %s minus all years", L$label, L$units, win_text()),
-           change = sprintf("%s change (%s): %s minus %s, %s", L$label, L$units, year_label(input$years_b),
-                            year_label(input$years), month_label(mon_sel())))
+           change = sprintf("%s change (%s): %s minus %s, %s", L$label, L$units, year_label(input$years),
+                            year_label(input$years_b), month_label(mon_sel())))
   })
   output$emap_title <- renderText({ L <- layer(); sprintf("%s (%s): %s", L$label, L$units, win_text()) })
   # The whole-map figure is sum(numerator) / sum(denominator) over every ocean square and month of the window, so
@@ -1072,7 +1204,7 @@ server <- function(input, output, session) {
   # Two maps of the same layer: "map" (Explore) and "cmap" (Compare). A map is drawn once its tab is first shown.
   base_map <- function() leaflet::leaflet(options = leaflet::leafletOptions(preferCanvas = TRUE)) |>
     leaflet::addProviderTiles("Esri.WorldGrayCanvas") |>
-    leaflet::fitBounds(-70.9, 42.2, -66.3, 44.9) |>
+    leaflet::fitBounds(G$xmin, G$ymin, G$xmax, G$ymax) |>
     leaflet::addScaleBar("bottomleft", options = leaflet::scaleBarOptions(imperial = FALSE))
   output$map <- leaflet::renderLeaflet(base_map())
   output$cmap <- leaflet::renderLeaflet(base_map())
@@ -1088,7 +1220,7 @@ server <- function(input, output, session) {
     tv <- if (L$log && !div_mode) logv(L, v) else v
     ok <- is.finite(tv)
     if (!any(ok)) {
-      msg <- if (isTRUE(L$static) && div_mode) "Depth does not change with time." else "No data for this layer in this window."
+      msg <- if (isTRUE(L$static) && div_mode) sprintf("%s does not change with time.", L$label) else "No data for this layer in this window."
       m <- m |> leaflet::addControl(msg, position = "topright", layerId = "nodata")
       lim <- c(0, 1)
     } else if (div_mode) {
@@ -1098,11 +1230,11 @@ server <- function(input, output, session) {
              else c(0, stats::quantile(tv[ok], 0.98, names = FALSE))
       if (diff(lim) <= 0) lim <- lim + c(-1, 1) * max(abs(lim[1]) * 0.05, 1e-3)
     }
-    grey <- isTRUE(input$grey_map)
-    cols <- if (div_mode) pal_cols(if (grey) "greys_div" else "RdBu") else pal_cols(if (grey) "greys" else L$palette)
+    pal <- input$map_pal %||% "viridis"; grey <- identical(pal, "greys")
+    cols <- if (div_mode) pal_cols(if (grey) "greys_div" else "RdBu") else pal_cols(pal)
     pal <- leaflet::colorNumeric(cols, domain = lim, na.color = "transparent")
     fill <- ifelse(ok, pal(pmin(pmax(tv, lim[1]), lim[2])), "#ffffff")
-    lab <- sprintf("%.2f°N, %.2f°W: %s", (b$lat1 + b$lat2) / 2, -(b$lng1 + b$lng2) / 2, fmt(v, if (div_mode) paste("Δ", L$units) else L$units))
+    lab <- sprintf("%s: %s", ll_text((b$lat1 + b$lat2) / 2, (b$lng1 + b$lng2) / 2), fmt(v, if (div_mode) paste("Δ", L$units) else L$units))
     m <- m |> leaflet::addRectangles(b$lng1, b$lat1, b$lng2, b$lat2, layerId = paste0("k_", b$id), group = "squares",
                                      fillColor = fill, fillOpacity = ifelse(ok, 0.85, 0.05), stroke = TRUE,
                                      color = "#ffffff", weight = 0.3, opacity = 0.6, label = lab)
@@ -1137,13 +1269,13 @@ server <- function(input, output, session) {
   }
   observe({ req(ready$map); sq_sel(); draw_sel() })
   output$sq_note <- renderUI({
-    s <- sq_sel()
+    s <- sq_sel(); if (!length(all_layers())) return(NULL)
     if (is.null(s)) return(p(class = "text-muted mt-2", "Click any square on the map above to see how this layer has changed there, month by month."))
     cells <- sq_cells(); L <- layer()
     a <- region_value(cells, idx_a()); clim <- region_value(cells, idx_clim())
     km <- round(sqrt(sum(CELL_KM2[cells])))
-    div(class = "small mb-1", HTML(sprintf("Square at <b>%.2f°N, %.2f°W</b> (about %d × %d km). %s: <b>%s</b>. All years, same months: %s.%s",
-      mean(env$lat[cells]), -mean(env$lon[cells]), km, km, win_text(), fmt(a, L$units), fmt(clim, L$units),
+    div(class = "small mb-1", HTML(sprintf("Square at <b>%s</b> (about %d × %d km). %s: <b>%s</b>. All years, same months: %s.%s",
+      ll_text(mean(env$lat[cells]), mean(env$lon[cells])), km, km, win_text(), fmt(a, L$units), fmt(clim, L$units),
       if (is.finite(a) && is.finite(clim) && !isTRUE(L$static)) sprintf(" Anomaly: <b>%s</b>.", fmt(a - clim, paste("Δ", L$units))) else "")))
   })
   output$sq_plot <- plotly::renderPlotly({
@@ -1242,7 +1374,7 @@ server <- function(input, output, session) {
     updateTextInput(session, "area_name", value = "") })
   # Reset: every area and name cleared, back to area A and the Draw tool. The previous state is kept for one Undo.
   undo_state <- reactiveVal(NULL)
-  reset_areas <- function() {
+  reset_areas <- function(note = "All areas cleared. ") {
     r <- reactiveValuesToList(regions)[names(REGION_COL)]
     if (!any(lengths(r) > 0)) return()
     undo_state(list(regions = r, names = reactiveValuesToList(area_names)[names(REGION_COL)],
@@ -1250,7 +1382,7 @@ server <- function(input, output, session) {
     for (k in names(REGION_COL)) { regions[[k]] <- integer(); area_names[[k]] <- ""; area_places[[k]] <- character() }
     area_k("A"); area_tool("draw")
     updateTextInput(session, "area_name", value = "")
-    showNotification(id = "area_reset_note", duration = 8, span("All areas cleared. ",
+    showNotification(id = "area_reset_note", duration = 8, span(note,
       actionLink("area_undo", "Undo", style = "font-weight:600")))
   }
   observeEvent(input$clear_all, reset_areas())
@@ -1268,7 +1400,7 @@ server <- function(input, output, session) {
       n <- length(r[[k]]); col <- REGION_COL[[k]]
       tags$button(type = "button", class = paste("area-chip", if (k == cur) "on", if (n) "marked"),
                   style = sprintf("--c:%s; --ink:%s", col, ink_on(col)), onclick = send("area_pick", sprintf("'%s'", k)),
-                  title = if (n) sprintf("%s: %d cells, %s km²", aname(k), n, fmt(sum(CELL_KM2[r[[k]]]))) else sprintf("Mark area %s", k),
+                  title = if (n) sprintf("%s: %d squares, %s km²", aname(k), n, fmt(sum(CELL_KM2[r[[k]]]))) else sprintf("Mark area %s", k),
                   span(class = "chip-k", k),
                   span(class = "chip-name", if (nzchar(area_names[[k]])) area_names[[k]] else if (n) sprintf("%s km²", fmt(sum(CELL_KM2[r[[k]]]))) else "empty"))
     }))
@@ -1319,9 +1451,10 @@ server <- function(input, output, session) {
     finish(L, sum(C$num[cells, idx]), sum(C$den[cells, idx]), min_den(id))
   }
   region_shown <- function(cells) {
+    if (isTRUE(layer()$static) && input$mode != "mean") return(NA_real_)   # a static layer has no anomaly or change
     if (!length(cells)) return(NA_real_)
     a <- region_value(cells, idx_a())
-    switch(input$mode, mean = a, anom = a - region_value(cells, idx_clim()), change = region_value(cells, idx_b()) - a)
+    switch(input$mode, mean = a, anom = a - region_value(cells, idx_clim()), change = a - region_value(cells, idx_b()))
   }
   vb_units <- reactive(if (input$mode == "mean") layer()$units else paste("Δ", layer()$units))
   # Step 3: one compact line per area (the whole map and A-D), with a bar on a shared scale and the difference from A,
@@ -1351,7 +1484,7 @@ server <- function(input, output, session) {
     })
     cr <- tryCatch(cmp_result(), error = function(e) NULL)
     tagList(div(class = "res-head", title, span(class = "text-muted", sprintf(" · %s", switch(input$mode, mean = win_text(),
-                anom = paste(win_text(), "minus all years"), change = sprintf("%s minus %s", year_label(input$years_b), year_label(input$years)))))),
+                anom = paste(win_text(), "minus all years"), change = sprintf("%s minus %s", year_label(input$years), year_label(input$years_b)))))),
             lines,
             if (!is.null(cr)) div(class = "res-cmp", span(class = "res-cmp-label", "Comparison"), span(class = "res-cmp-what", cr$short),
                                  span(class = "res-cmp-val", cr$text),
@@ -1378,14 +1511,14 @@ server <- function(input, output, session) {
     num <- rowsum(rowSums(C$num[oc, idx, drop = FALSE]), g)[, 1]; den <- rowsum(rowSums(C$den[oc, idx, drop = FALSE]), g)[, 1]
     v <- finish(L, num, den, min_den(id)); v <- v[is.finite(v)]
     if (identical(L$stat, "sum")) v <- v[v > 0]
-    if (!length(v)) { hs_note(div(class = "small text-danger mt-1", "No square has a value in period 1. Widen the time window or lower the least effort.")); return() }
+    if (!length(v)) { hs_note(div(class = "small text-danger mt-1", "No square has a value in the time window. Widen it, or lower the minimum survey effort.")); return() }
     v <- sort(v, decreasing = TRUE); ids <- as.numeric(names(v)); pick <- integer()
     for (i in seq_along(ids)) {
       near <- any(abs(ids[i] %/% 1000 - ids[pick] %/% 1000) <= 1 & abs(ids[i] %% 1000 - ids[pick] %% 1000) <= 1)
       if (!near) pick <- c(pick, i)
       if (length(pick) == n) break
     }
-    reset_areas()
+    reset_areas("Hotspots replaced your areas. ")
     ks <- names(REGION_COL)[seq_along(pick)]
     for (j in seq_along(pick)) { k <- ks[j]
       regions[[k]] <- which(OCEAN & b$cell_block == ids[pick[j]])
@@ -1394,7 +1527,7 @@ server <- function(input, output, session) {
     hs_note(div(class = "small mt-1", tags$b(sprintf("Marked %s.", paste(ks, collapse = ", "))),
       sprintf(" Highest %s, %s: %s.", L$label, win_text(), paste(sprintf("%s %s", ks, vapply(v[pick], fmt, "", L$units)), collapse = ", ")),
       if (length(pick) < n) sprintf(" Only %d squares that do not touch were found.", length(pick)),
-      " Now pick the layer to compare in ", actionLink("hs_answer", "step 3 →")))
+      " Now pick the layer to compare: ", actionLink("hs_answer", "3 Compare →")))
   })
   output$hs_msg <- renderUI(hs_note())
   observeEvent(input$hs_answer, bslib::nav_select("csteps", "answer"))
@@ -1495,7 +1628,7 @@ server <- function(input, output, session) {
     r <- reactiveValuesToList(regions); d <- pin_data()
     reg <- setNames(paste0("R:", names(REGION_COL)), sprintf("%s%s", vapply(names(REGION_COL), aname, ""), ifelse(lengths(r[names(REGION_COL)]) > 0, "", " (not marked yet)")))
     sig <- if (is.null(d)) character() else setNames(paste0("S:", d$sid), sprintf("Sighting %d: %s, %s", d$pin, d$name, format(d$date, "%d %b %Y")))
-    c(list(Map = c("Whole map" = "whole"), Areas = reg), if (length(sig)) list(`Pinned sightings` = sig))
+    c(list(Map = c("Whole map" = "whole"), Areas = reg), if (length(PLACE_CH)) list(`Named places` = PLACE_CH), if (length(sig)) list(`Pinned sightings` = sig))
   })
   cmp_periods <- reactive({
     w <- month_label(mon_sel())
@@ -1522,58 +1655,78 @@ server <- function(input, output, session) {
     if (!setequal(sel, cur)) updateSelectizeInput(session, "cmp_sel", selected = sel)
   }, ignoreInit = TRUE)
 
-  term <- function(id, thing, period) {
+  # One row of the comparison: a layer's value for a place (the whole map, an area or a sighting) in a period, over
+  # the period's months or, when the answer is broken down, over one season's or one month's share of them.
+  term <- function(id, thing, period, months = NULL, part = "") {
     L <- all_layers()[[id]]; C <- cube(id)
     flat <- unlist(unname(cmp_things())); lab <- names(flat)[match(thing, flat)]
     lab <- sub(" \\(not marked yet\\)", "", lab %||% thing)
-    col <- if (startsWith(thing, "R:")) REGION_COL[[sub("R:", "", thing)]] else if (startsWith(thing, "S:")) PIN_COL else "#555555"
+    col <- if (startsWith(thing, "R:")) REGION_COL[[sub("R:", "", thing)]] else if (startsWith(thing, "P:")) PLACE_COL[[sub("P:", "", thing)]]
+           else if (startsWith(thing, "S:")) PIN_COL else "#555555"
     if (startsWith(thing, "S:")) {
       s <- med$sightings[sid == as.integer(sub("S:", "", thing))]
       v <- if (!nrow(s) || is.na(s$cell)) NA_real_ else finish(L, C$num[s$cell, s$month], C$den[s$cell, s$month], 0)
-      return(list(key = thing, v = v, label = lab, short = sub(":.*", "", lab), period = format(s$date, "%b %Y"), pkey = "s", col = col))
+      return(list(key = thing, v = v, label = lab, short = sub(":.*", "", lab), period = format(s$date, "%b %Y"), pkey = "s", col = col,
+                  part = "", mon = if (nrow(s)) M_MON[s$month] else NA, cells = integer(), idx = integer(), pidx = integer(), id = id))
     }
-    cells <- if (thing == "whole") which(OCEAN) else regions[[sub("R:", "", thing)]]
-    idx <- switch(period, a = idx_a(), b = idx_b(), clim = idx_clim())
-    v <- if (!length(cells)) NA_real_ else finish(L, sum(C$num[cells, idx]), sum(C$den[cells, idx]), min_den(id))
+    cells <- if (thing == "whole") which(OCEAN) else if (startsWith(thing, "P:")) place_cells(sub("P:", "", thing)) else regions[[sub("R:", "", thing)]]
+    pidx <- switch(period, a = idx_a(), b = idx_b(), clim = idx_clim())
+    idx <- if (is.null(months)) pidx else pidx[M_MON[pidx] %in% months]
+    v <- if (!length(cells) || !length(idx)) NA_real_ else finish(L, sum(C$num[cells, idx]), sum(C$den[cells, idx]), min_den(id))
     list(key = thing, v = v, label = lab, short = if (startsWith(thing, "R:")) sub("R:", "", thing) else lab,
-         period = sub(" \\(.*", "", names(cmp_periods())[cmp_periods() == period]), pkey = period, col = col)
+         period = sub(" \\(.*", "", names(cmp_periods())[cmp_periods() == period]), pkey = period, col = col, part = part,
+         cells = cells, idx = idx, pidx = pidx, id = id)
   }
+  # How the answer is broken down: the whole period, each season, or each month (of the sidebar's months).
+  cmp_parts <- reactive({ ms <- mon_sel()
+    switch(input$cmp_split %||% "season",
+      season = Filter(Negate(is.null), lapply(1:4, function(k) { m <- intersect(SEASONS[[k + 1]], ms)
+        if (length(m)) list(name = SEASON_NAMES[k], months = m) })),
+      month = lapply(sort(ms), function(m) list(name = month.abb[m], months = m)),
+      list(list(name = "", months = NULL))) })
   cmp_rows <- reactive({
     id <- input$cmp_layer; req(id, id %in% names(all_layers())); things <- input$cmp_sel; per <- input$cmp_per
     req(length(things) > 0, length(per) > 0 || all(startsWith(things, "S:")))
-    rows <- list()
-    for (th in things) {
-      if (startsWith(th, "S:")) rows[[length(rows) + 1]] <- term(id, th, "a")
-      else for (p in per) rows[[length(rows) + 1]] <- term(id, th, p)
+    parts <- cmp_parts(); rows <- list()
+    for (pt in parts) for (th in things) {
+      if (startsWith(th, "S:")) { if (identical(pt, parts[[1]])) rows[[length(rows) + 1]] <- term(id, th, "a") }
+      else for (p in per) rows[[length(rows) + 1]] <- term(id, th, p, pt$months, pt$name)
     }
     rows
   })
   row_key <- function(t) paste(t$key, t$pkey, sep = "|")
   row_label <- function(t, many_periods) if (many_periods || t$pkey == "s") sprintf("%s, %s", t$label, t$period) else t$label
-  observe({   # the reference: any row; the first by default
+  part_label <- function(t) if (nzchar(t$part)) sprintf("%s · ", t$part) else ""
+  observe({   # the reference: any place and period; the first by default
     rows <- cmp_rows(); req(length(rows) > 0); mp <- length(input$cmp_per) > 1
-    ch <- setNames(vapply(rows, row_key, ""), vapply(rows, row_label, "", many_periods = mp))
+    ch <- setNames(vapply(rows, row_key, ""), vapply(rows, row_label, "", many_periods = mp)); ch <- ch[!duplicated(ch)]
     cur <- isolate(input$cmp_ref); if (!length(ch)) return()
     updateSelectInput(session, "cmp_ref", choices = as.list(ch), selected = if (length(cur) && cur %in% ch) cur else unname(ch[1]))
   })
   cmp_result <- reactive({
     rows <- cmp_rows(); L <- all_layers()[[input$cmp_layer]]; u <- L$units; mp <- length(input$cmp_per) > 1
-    keys <- vapply(rows, row_key, ""); ri <- match(input$cmp_ref %||% "", keys); if (is.na(ri)) ri <- 1
-    ref <- rows[[ri]]; others <- rows[-ri]
-    sentence <- function(t) {
-      if (!is.finite(t$v) || !is.finite(ref$v)) return(sprintf("%s: no value (not marked, no data in that period, or too little survey effort).", row_label(t, mp)))
+    keys <- vapply(rows, row_key, ""); rk <- if ((input$cmp_ref %||% "") %in% keys) input$cmp_ref else keys[1]
+    parts <- vapply(rows, `[[`, "", "part"); is_ref <- keys == rk
+    # Each row is measured against the reference in the same season or month (a sighting: the part holding its month).
+    ref_of <- function(t) { p <- t$part
+      if (t$pkey == "s" && length(unique(parts)) > 1) { pp <- Filter(function(x) t$mon %in% x$months, cmp_parts()); p <- if (length(pp)) pp[[1]]$name else parts[1] }
+      j <- which(is_ref & parts == p); if (length(j)) rows[[j[1]]] else rows[[which(is_ref)[1]]] }
+    sentence <- function(t) { ref <- ref_of(t); lead <- part_label(t)
+      if (!is.finite(t$v)) return(sprintf("%s%s: no value (not marked, no data in that period, or too little survey effort).", lead, row_label(t, mp)))
+      if (!is.finite(ref$v)) return(sprintf("%s%s: %s. The reference (%s) has no value, so no difference is given.", lead, row_label(t, mp), fmt(t$v, u), row_label(ref, mp)))
       d <- t$v - ref$v; pc <- if (ref$v != 0) 100 * d / abs(ref$v) else NA
-      if (abs(d) < 1e-12) return(sprintf("%s: %s, the same as %s.", row_label(t, mp), fmt(t$v, u), row_label(ref, mp)))
-      sprintf("%s: %s, %s %s than %s (%s)%s.", row_label(t, mp), fmt(t$v, u), fmt(abs(d), u), if (d > 0) "higher" else "lower",
+      if (abs(d) < 1e-12) return(sprintf("%s%s: %s, the same as %s.", lead, row_label(t, mp), fmt(t$v, u), row_label(ref, mp)))
+      sprintf("%s%s: %s, %s %s than %s (%s)%s.", lead, row_label(t, mp), fmt(t$v, u), fmt(abs(d), u), if (d > 0) "higher" else "lower",
               row_label(ref, mp), fmt(ref$v, u), if (is.finite(pc) && !isTRUE(L$static)) sprintf(", %s%s%%", if (pc > 0) "+" else "−", fmt(abs(pc))) else "")
     }
-    lines <- if (length(others)) vapply(others, sentence, "") else sprintf("%s: %s.", row_label(ref, mp), fmt(ref$v, u))
-    first <- if (length(others)) others[[1]] else ref
-    v <- if (length(others)) first$v - ref$v else ref$v
+    others <- rows[!is_ref]; ri <- which(is_ref)[1]; ref <- rows[[ri]]
+    lines <- if (length(others)) vapply(others, sentence, "") else vapply(rows, function(t) sprintf("%s%s: %s.", part_label(t), row_label(t, mp), fmt(t$v, u)), "")
+    first <- if (length(others)) others[[1]] else ref; fref <- ref_of(first)
+    v <- if (length(others)) first$v - fref$v else ref$v
     x <- vapply(rows, `[[`, 0, "v"); x <- x[is.finite(x)]
-    summary <- if (length(x) > 2) sprintf("Across these %d: mean %s, lowest %s, highest %s, range %s.", length(x), fmt(mean(x), u),
+    summary <- if (length(x) > 2 && !any(nzchar(parts))) sprintf("Across these %d: mean %s, lowest %s, highest %s, range %s.", length(x), fmt(mean(x), u),
                                           fmt(min(x), u), fmt(max(x), u), fmt(diff(range(x)), u)) else NULL
-    list(v = v, units = u, text = fmt(v, u), layer = L, rows = rows, ref = ri, lines = lines, summary = summary,
+    list(v = v, units = u, text = fmt(v, u), layer = L, rows = rows, ref = ri, is_ref = is_ref, ref_of = ref_of, lines = lines, summary = summary,
          short = if (!length(others)) ref$short else if (first$pkey != ref$pkey && first$pkey != "s")
                    sprintf("%s (%s) − %s (%s)", first$short, sub("Period ", "P", first$period), ref$short, sub("Period ", "P", ref$period))
                  else sprintf("%s − %s", first$short, ref$short),
@@ -1585,38 +1738,129 @@ server <- function(input, output, session) {
     if (!length(things)) return(div(class = "small text-muted", "Pick at least one place above to get an answer."))
     if (!length(per) && !all(startsWith(things, "S:"))) return(div(class = "small text-muted", "Pick at least one period above to get an answer."))
     r <- cmp_result()
+    sp <- switch(input$cmp_split %||% "season", season = " Each season uses only its own months of the period.", month = " Each month uses only that month of the period's years.", "")
     div(class = "cmp-answer", div(class = "cmp-answer-head", r$layer$label),
+        div(class = "small text-muted mb-1", sprintf("Each value is %s (%s).%s", value_how(r$layer), r$layer$units, sp)),
         tags$ul(lapply(r$lines, tags$li)), if (!is.null(r$summary)) div(class = "small text-muted", r$summary))
   })
   output$cmp_table <- renderUI({
-    r <- cmp_result(); u <- r$units; ref <- r$rows[[r$ref]]; mp <- length(input$cmp_per) > 1
-    body <- lapply(seq_along(r$rows), function(i) { t <- r$rows[[i]]; is_ref <- i == r$ref
+    r <- cmp_result(); u <- r$units; split <- any(nzchar(vapply(r$rows, `[[`, "", "part")))
+    body <- lapply(seq_along(r$rows), function(i) { t <- r$rows[[i]]; is_ref <- r$is_ref[i]; ref <- r$ref_of(t)
       d <- t$v - ref$v; pc <- if (is.finite(ref$v) && ref$v != 0) 100 * d / abs(ref$v) else NA
       tags$tr(class = if (is_ref) "ref-row",
+        if (split) tags$td(t$part),
         tags$td(span(class = "dot", style = sprintf("background:%s", t$col)), t$label), tags$td(t$period),
         tags$td(class = "num", fmt(t$v, u)),
         tags$td(class = "num", if (is_ref) span(class = "ref-tag", "reference") else if (is.finite(d)) sprintf("%s%s", if (d > 0) "+" else if (d < 0) "−" else "", fmt(abs(d), u)) else "–"),
         tags$td(class = "num", if (is_ref || !is.finite(pc)) "" else sprintf("%s%s%%", if (pc > 0) "+" else if (pc < 0) "−" else "", fmt(abs(pc)))))
     })
-    tags$table(class = "table table-sm cmp-tbl", tags$thead(tags$tr(lapply(c("Place", "When", "Value", "Difference", "% difference"), tags$th))),
+    tags$table(class = "table table-sm cmp-tbl", tags$thead(tags$tr(lapply(c(if (split) switch(input$cmp_split, season = "Season", month = "Month"),
+                                                                             "Place", "When", "Value", "Difference", "% difference"), tags$th))),
                tags$tbody(body))
   })
+  # Does the difference hold from year to year? Each year is one sample: the row and its reference are computed for
+  # every year (season-years when broken down by season, so a winter runs December to February). Same period: the
+  # yearly differences are paired; a 95% interval from the t distribution, and how many years go the same way.
+  # Different periods: the two sets of years are compared with Welch's t interval. Squares and months within a year
+  # are not counted as separate samples, since neighbors in space and time are not independent.
+  output$cmp_sure <- renderUI({
+    r <- cmp_result(); L <- r$layer; u <- r$units; mp <- length(input$cmp_per) > 1
+    grp <- if (identical(input$cmp_split, "season")) M_SYEAR else M_YEAR
+    yv <- function(t) { if (!length(t$cells) || !length(t$idx)) return(numeric()); C <- cube(t$id); g <- grp[t$idx]
+      v <- finish(L, rowsum(colSums(C$num[t$cells, t$idx, drop = FALSE]), g)[, 1], rowsum(colSums(C$den[t$cells, t$idx, drop = FALSE]), g)[, 1], min_den(t$id))
+      setNames(v, sort(unique(g)))[is.finite(v)] }
+    one <- function(t) { ref <- r$ref_of(t); a <- yv(t); b <- yv(ref); lead <- sprintf("%s%s vs %s", part_label(t), row_label(t, mp), row_label(ref, mp))
+      if (t$pkey == ref$pkey) {
+        yrs <- intersect(names(a), names(b)); d <- a[yrs] - b[yrs]; n <- length(d)
+        if (n < 3) return(list(cls = "unclear", txt = sprintf("%s: only %d year%s with data in both, too few to tell.", lead, n, if (n == 1) "" else "s")))
+        m <- mean(d); h <- qt(0.975, n - 1) * sd(d) / sqrt(n); k <- sum(sign(d) == sign(m))
+        cls <- if (abs(m) > h) (if (k == n) "every" else "holds") else if (k >= 0.75 * n) "mostly" else "unclear"
+        list(cls = cls, txt = sprintf("%s: %s in %d of %d years; mean difference %s (95%% interval %s to %s).", lead,
+                                      if (m < 0) "lower" else "higher", k, n, fmt(m, u), fmt(m - h), fmt(m + h, u)))
+      } else {
+        if (length(a) < 2 || length(b) < 2) return(list(cls = "unclear", txt = sprintf("%s: too few years in one of the periods to tell.", lead)))
+        tt <- tryCatch(t.test(a, b), error = function(e) NULL); if (is.null(tt)) return(list(cls = "unclear", txt = sprintf("%s: the years do not vary enough to test.", lead)))
+        ci <- tt$conf.int; m <- mean(a) - mean(b)
+        list(cls = if (ci[1] > 0 || ci[2] < 0) "holds" else "unclear",
+             txt = sprintf("%s: years of %s (%d) against years of %s (%d); difference of means %s (95%% interval %s to %s).", lead,
+                           t$period, length(a), ref$period, length(b), fmt(m, u), fmt(ci[1]), fmt(ci[2], u)))
+      } }
+    others <- r$rows[!r$is_ref]; others <- Filter(function(t) length(t$cells) > 0, others)
+    if (!length(others)) return(NULL)
+    res <- lapply(others, one)
+    badge <- c(every = "Holds every year", holds = "Clear difference", mostly = "Same way most years, not clear", unclear = "Not clear")
+    lab <- function(x) badge[[x$cls]]
+    div(class = "cmp-sure mt-2",
+      div(class = "cmp-answer-head", "Does it hold year to year?"),
+      tags$ul(class = "list-unstyled mb-1", lapply(res, function(x) tags$li(span(class = paste("sure-tag", if (x$cls == "every") "holds" else x$cls), lab(x)), " ", x$txt))),
+      div(class = "small text-muted", "Each year counts as one sample. A difference is clear when its 95% interval does not include zero; ",
+          "with few years the interval is wide. Squares and months within a year are not counted separately, because neighbors are alike."))
+  })
+  # The answer drawn six ways, picked above the chart: values, dots, differences from the reference, the spread over
+  # the squares of each place, the calendar months of each period, and year by year. A broken-down answer puts the
+  # seasons or months along the x axis.
   output$cmp_plot <- plotly::renderPlotly({
-    r <- cmp_result(); rows <- r$rows; mp <- length(input$cmp_per) > 1
-    d <- data.table(place = vapply(rows, `[[`, "", "label"), when = vapply(rows, `[[`, "", "period"), v = vapply(rows, `[[`, 0, "v"),
-                    col = vapply(rows, `[[`, "", "col"), pkey = vapply(rows, `[[`, "", "pkey"))
-    pcol <- c(a = "#365C8D", b = "#1FA187", clim = "#9e9ab5", s = PIN_COL)
-    p <- plotly::plot_ly()
-    if (mp) for (pk in unique(d$pkey)) { x <- d[pkey == pk]
-      p <- p |> plotly::add_bars(x = x$place, y = x$v, name = x$when[1], marker = list(color = pcol[[pk]]),
-                                 hovertemplate = paste0("%{x}: %{y:.3g} ", r$units, "<extra>", x$when[1], "</extra>")) }
-    else p <- p |> plotly::add_bars(x = d$place, y = d$v, marker = list(color = d$col), showlegend = FALSE,
-                                    hovertemplate = paste0("%{x}: %{y:.3g} ", r$units, "<extra></extra>"))
-    rv <- rows[[r$ref]]$v
-    p |> plotly::layout(barmode = "group", xaxis = list(title = "", categoryorder = "array", categoryarray = unique(d$place)),
-                        yaxis = list(title = r$units), legend = list(orientation = "h", y = 1.1), margin = list(t = 30),
-                        shapes = if (is.finite(rv)) list(list(type = "line", xref = "paper", x0 = 0, x1 = 1, y0 = rv, y1 = rv,
-                                                              line = list(dash = "dash", color = "#1d1b2e", width = 1))) else list())
+    r <- cmp_result(); rows <- r$rows; mp <- length(input$cmp_per) > 1; u <- r$units; L <- r$layer; kind <- input$cmp_chart %||% "bars"
+    split <- any(nzchar(vapply(rows, `[[`, "", "part")))
+    series <- unique(vapply(rows, row_key, ""))   # one trace per place and period
+    first_of <- function(k) rows[[match(k, vapply(rows, row_key, ""))]]
+    pdash <- c(a = "solid", b = "dash", clim = "dot", s = "solid"); pop <- c(a = 1, b = 0.6, clim = 0.35, s = 1)
+    nm <- function(t) row_label(t, mp)
+    hv <- function(what) paste0(what, ": %{y:.3g} ", u, "<extra>%{fullData.name}</extra>")
+    p <- plotly::plot_ly(); lay <- list(yaxis = list(title = u))
+    if (kind %in% c("bars", "diff", "dots")) {
+      for (k in series) { rs <- Filter(function(t) row_key(t) == k, rows); t0 <- rs[[1]]
+        if (kind == "diff" && all(r$is_ref[vapply(rows, row_key, "") == k])) next
+        x <- if (split) vapply(rs, `[[`, "", "part") else rep(if (mp) t0$period else nm(t0), length(rs))
+        y <- vapply(rs, function(t) if (kind == "diff") t$v - r$ref_of(t)$v else t$v, 0)
+        if (kind == "dots")
+          p <- p |> plotly::add_trace(type = "scatter", mode = if (split) "lines+markers" else "markers", x = x, y = y, name = nm(t0),
+                                      marker = list(color = t0$col, size = 12, opacity = pop[[t0$pkey]], line = list(color = "#fff", width = 1)),
+                                      line = list(color = t0$col, width = 1.5, dash = pdash[[t0$pkey]]), hovertemplate = hv("%{x}"))
+        else p <- p |> plotly::add_bars(x = x, y = y, name = nm(t0), hovertemplate = hv("%{x}"),
+                                        marker = list(color = if (kind == "diff") ifelse(y < 0, "#2166AC", "#B2182B") else t0$col,
+                                                      opacity = pop[[t0$pkey]], line = list(color = t0$col, width = if (kind == "diff") 2 else 0)))
+      }
+      if (!split && !mp) lay$xaxis <- list(categoryorder = "array", categoryarray = unique(vapply(rows, nm, "")))
+      if (split) lay$xaxis <- list(categoryorder = "array", categoryarray = vapply(cmp_parts(), `[[`, "", "name"))
+      if (kind == "diff") lay$yaxis <- list(title = paste("Difference from", nm(rows[[r$ref]]), paste0("(", u, ")")), zeroline = TRUE, zerolinewidth = 2)
+      rv <- rows[[r$ref]]$v
+      if (kind == "bars" && !split && is.finite(rv)) lay$shapes <- list(list(type = "line", xref = "paper", x0 = 0, x1 = 1, y0 = rv, y1 = rv, line = list(dash = "dash", color = "#1d1b2e", width = 1)))
+      lay$barmode <- "group"
+    } else if (kind == "spread") {   # every square of the place (at the sidebar's square size) over the row's months
+      b <- blk()
+      for (t in rows) { if (!length(t$cells) || !length(t$idx)) next
+        C <- cube(t$id); g <- b$cell_block[t$cells]
+        v <- finish(L, rowsum(rowSums(C$num[t$cells, t$idx, drop = FALSE]), g)[, 1], rowsum(rowSums(C$den[t$cells, t$idx, drop = FALSE]), g)[, 1], min_den(t$id))
+        v <- v[is.finite(v)]; if (!length(v)) next
+        x <- if (split) rep(t$part, length(v)) else rep(nm(t), length(v))
+        p <- p |> plotly::add_trace(type = "box", x = x, y = v, name = nm(t), legendgroup = row_key(t), showlegend = identical(t$part, rows[[1]]$part),
+                                    boxpoints = if (length(v) <= 400) "all" else "outliers", jitter = 0.4, pointpos = 0, boxmean = TRUE,
+                                    marker = list(color = t$col, size = 4, opacity = 0.6), line = list(color = t$col), fillcolor = paste0(t$col, "33"),
+                                    hovertemplate = paste0("%{y:.3g} ", u, "<extra>", nm(t), "</extra>"))
+      }
+      lay$boxmode <- "group"; lay$yaxis$title <- paste(u, "(one point per square)")
+      if (split) lay$xaxis <- list(categoryorder = "array", categoryarray = vapply(cmp_parts(), `[[`, "", "name"))
+    } else if (kind == "year_mon") {   # through the year: each calendar month of the period's years
+      for (k in series) { t <- first_of(k); if (!length(t$cells)) next; C <- cube(t$id)
+        v <- vapply(1:12, function(mo) { i <- t$pidx[M_MON[t$pidx] == mo]
+          if (!length(i)) NA_real_ else finish(L, sum(C$num[t$cells, i]), sum(C$den[t$cells, i]), min_den(t$id)) }, 0)
+        if (L$stat == "sum") v <- v / vapply(1:12, function(mo) max(1, length(unique(M_YEAR[t$pidx][M_MON[t$pidx] == mo]))), 0)
+        p <- p |> plotly::add_trace(type = "scatter", mode = "lines+markers", x = 1:12, y = v, name = nm(t), connectgaps = FALSE,
+                                    line = list(color = t$col, width = 2.5, dash = pdash[[t$pkey]]), marker = list(color = t$col, size = 7),
+                                    text = month.name, hovertemplate = paste0("%{text}: %{y:.3g} ", u, "<extra>", nm(t), "</extra>"))
+      }
+      lay$xaxis <- list(tickvals = 1:12, ticktext = month.abb, title = "")
+    } else if (kind == "years") {   # year by year: the row's months in each year of its period
+      for (t in rows) { if (!length(t$cells) || !length(t$idx)) next; C <- cube(t$id); yrs <- sort(unique(M_YEAR[t$idx]))
+        v <- vapply(yrs, function(y) { i <- t$idx[M_YEAR[t$idx] == y]; finish(L, sum(C$num[t$cells, i]), sum(C$den[t$cells, i]), min_den(t$id)) }, 0)
+        p <- p |> plotly::add_trace(type = "scatter", mode = "lines+markers", x = yrs, y = v, name = paste0(part_label(t), nm(t)),
+                                    line = list(color = t$col, width = 2, dash = if (split) c("solid", "dash", "dot", "dashdot")[(match(t$part, vapply(cmp_parts(), `[[`, "", "name")) - 1) %% 4 + 1] else pdash[[t$pkey]]),
+                                    marker = list(color = t$col, size = 7), hovertemplate = paste0("%{x}: %{y:.3g} ", u, "<extra>", part_label(t), nm(t), "</extra>"))
+      }
+      lay$xaxis <- list(title = "", dtick = 1, tickformat = "d")
+    }
+    do.call(plotly::layout, c(list(p), lay, list(legend = list(orientation = "h", y = -0.15), margin = list(t = 20))))
   })
   cmp_srcs <- reactive(srcs_of(input$cmp_layer, if (any(startsWith(input$cmp_sel %||% "", "S:"))) "dmr"))
 
@@ -1628,8 +1872,9 @@ server <- function(input, output, session) {
   # each calendar month, the median and range across squares and the years of period 1.
   ml_area_choices <- reactive({
     r <- reactiveValuesToList(regions)
-    c("Whole map" = "whole", setNames(paste0("R:", names(REGION_COL)),
-      sprintf("%s%s", vapply(names(REGION_COL), aname, ""), ifelse(lengths(r[names(REGION_COL)]) > 0, "", " (not marked yet)"))))
+    c(list(Map = c("Whole map" = "whole"), Areas = setNames(paste0("R:", names(REGION_COL)),
+      sprintf("%s%s", vapply(names(REGION_COL), aname, ""), ifelse(lengths(r[names(REGION_COL)]) > 0, "", " (not marked yet)")))),
+      if (length(PLACE_CH)) list(`Named places` = PLACE_CH))
   })
   observe({
     ch <- layer_choices(); ids <- unlist(ch, use.names = FALSE); cur <- isolate(input$ml_layers)
@@ -1638,7 +1883,7 @@ server <- function(input, output, session) {
   })
   observe({
     ch <- ml_area_choices(); cur <- isolate(input$ml_areas); marked <- paste0("R:", names(region_list()))
-    sel <- if (length(cur) && all(cur %in% ch)) cur else if (length(marked)) marked else "whole"
+    sel <- if (length(cur) && all(cur %in% unlist(ch))) cur else if (length(marked)) marked else "whole"
     updateSelectizeInput(session, "ml_areas", choices = ch, selected = sel)
   })
   # An area joins the chart when it is marked and leaves it when it is cleared; the whole map gives way to the first area.
@@ -1656,6 +1901,7 @@ server <- function(input, output, session) {
     a <- input$ml_areas; req(length(a) > 0)
     lapply(a, function(x) {
       if (x == "whole") return(list(key = x, name = "Whole map", cells = which(OCEAN), col = "#555555"))
+      if (startsWith(x, "P:")) { k <- sub("P:", "", x); return(list(key = x, name = k, cells = place_cells(k), col = PLACE_COL[[k]])) }
       k <- sub("R:", "", x); list(key = x, name = aname(k), cells = regions[[k]], col = REGION_COL[[k]])
     })
   })
@@ -1718,12 +1964,12 @@ server <- function(input, output, session) {
         for (g in groups) {
           if (!length(g$cells)) next
           m <- sq_month(id, g$cells)
-          d <- if (view == "time" && identical(input$ml_step, "year")) {
-            keep <- M_MON %in% mon_sel(); yrs <- sort(unique(M_YEAR))
-            nm <- sapply(yrs, function(y) rowSums(m$num[, M_YEAR == y & keep, drop = FALSE]))
-            dn <- sapply(yrs, function(y) rowSums(m$den[, M_YEAR == y & keep, drop = FALSE]))
+          d <- if (view == "time" && identical(input$ml_step, "season")) {
+            keep <- M_MON %in% mon_sel(); key <- M_SYEAR * 10 + M_SEAS; ks <- sort(unique(key[keep]))
+            nm <- sapply(ks, function(k) rowSums(m$num[, key == k & keep, drop = FALSE]))
+            dn <- sapply(ks, function(k) rowSums(m$den[, key == k & keep, drop = FALSE]))
             v <- finish(L, nm, dn, min_den(id)); if (L$stat == "sum") v[v == 0] <- NA
-            as.data.table(t(apply(matrix(v, ncol = length(yrs)), 2, qrange, q = q)))[, t := as.Date(paste0(yrs, "-07-01"))]
+            as.data.table(t(apply(matrix(v, ncol = length(ks)), 2, qrange, q = q)))[, t := season_date(ks %/% 10, ks %% 10)]
           } else if (view == "time") {
             v <- m$v; v[, !(M_MON %in% mon_sel())] <- NA
             as.data.table(t(apply(v, 2, qrange, q = q)))[, t := MONTHS]
@@ -1751,14 +1997,14 @@ server <- function(input, output, session) {
   output$ml_tbl <- renderUI({
     st <- ml_stats(); req(nrow(st) > 0); AL <- all_layers()
     rows <- lapply(seq_len(nrow(st)), function(r) { x <- st[r]; u <- AL[[x$id]]$units
-      tags$tr(tags$td(AL[[x$id]]$label), tags$td(span(class = "dot", style = sprintf("background:%s", x$col)), x$area),
+      tags$tr(tags$td(AL[[x$id]]$label, div(class = "text-muted", style = "font-size:.8em", value_short(AL[[x$id]]))), tags$td(span(class = "dot", style = sprintf("background:%s", x$col)), x$area),
               tags$td(fmt(x$mean, u)), tags$td(fmt(x$med, u)), tags$td(sprintf("%s to %s", fmt(x$lo), fmt(x$hi, u))),
               tags$td(sprintf("%s to %s", fmt(x$q1), fmt(x$q3, u))), tags$td(format(x$n, big.mark = ","))) })
     div(class = "mt-2", tags$table(class = "table table-sm small ml-tbl mb-1",
-      tags$thead(tags$tr(lapply(c("Layer", "Area", "Mean", "Median", paste("Range,", ml_range_label()), "Middle 50%", "Square-months"), tags$th))),
+      tags$thead(tags$tr(lapply(c("Layer", "Area", "Value for the area", "Typical square-month (median)", paste("Square-months,", ml_range_label()), "Middle 50% of square-months", "Square-months with data"), tags$th))),
       tags$tbody(rows)),
-      div(class = "small text-muted", sprintf("Period 1 (%s). Mean: all data in the area pooled, as in the value boxes. Median and ranges: over square-months at %s.",
-                                              win_text(), names(BLOCK_SIZES)[BLOCK_SIZES == blk()$k] %||% "this square size")))
+      div(class = "small text-muted", sprintf("Period 1 (%s). Value for the area: all its data pooled over space and time, the mean of every value for averaged layers and the total for counts and effort (as in 2 Periods → Values in each area). The other columns spread the area into square-months, one %s square in one month, and describe them: their median, range and middle half.",
+                                              win_text(), names(BLOCK_SIZES)[BLOCK_SIZES == blk()$k] %||% "map")))
   })
   output$src_ml <- renderUI({ ids <- intersect(input$ml_layers, names(all_layers())); req(length(ids) > 0); src_line(all_layers()[ids]) })
 
@@ -1767,6 +2013,9 @@ server <- function(input, output, session) {
   report <- reactiveVal(list())
   rep_seq <- 0
   srcs_of <- function(ids, extra = NULL) unique(c(vapply(all_layers()[intersect(ids, names(all_layers()))], function(l) l$src %||% "user", ""), extra))
+  private_text <- function(keys) {   # "Maine DMR surveys, Acoustic detections": the private sources among keys
+    k <- keys[vapply(keys, function(k) identical(k, "dmr") || isTRUE(src_info(k)$private), TRUE)]
+    paste(unique(vapply(k, function(x) src_info(x)$short %||% x, "")), collapse = ", ") }
   is_private <- function(keys) any(vapply(keys, function(k) identical(k, "dmr") || isTRUE(src_info(k)$private), TRUE))
   area_names_txt <- function(g) paste(vapply(g, `[[`, "", "name"), collapse = ", ")
   # What a chart shows, in words, from the settings it was drawn with.
@@ -1774,7 +2023,7 @@ server <- function(input, output, session) {
     L <- layer(); per <- sprintf("Period 1: %s", win_text())
     switch(plot,
       ts_plot = list(title = sprintf("%s over time", L$label),
-                     caption = sprintf("%s (%s), %s, in %s. %s.%s", L$label, L$units, if (input$ts_step == "year") "yearly means of the selected months" else "monthly",
+                     caption = sprintf("%s (%s), %s, in %s. %s.%s", L$label, L$units, if (input$ts_step == "season") "season by season (selected months of each season pooled)" else "month by month",
                                        area_names_txt(series_groups()), per, if (isTRUE(input$ts_anom)) " Shown as anomalies from each area's mean for the calendar month." else ""),
                      srcs = srcs_of(input$layer)),
       season_plot = list(title = sprintf("Seasonal cycle of %s", tolower(L$label)),
@@ -1794,11 +2043,11 @@ server <- function(input, output, session) {
              caption = sprintf("%s in %s. %s. Values are square-months at %s; %s.", paste(vapply(AL[ids], function(l) sprintf("%s (%s)", l$label, l$units), ""), collapse = "; "),
                                area_names_txt(ml_groups()), per, names(BLOCK_SIZES)[BLOCK_SIZES == blk()$k] %||% "",
                                switch(input$ml_view, dist = sprintf("boxes span the 25th–75th percentile, whiskers the %s, the line is the median and the diamond the pooled mean", ml_range_label()),
-                                      time = sprintf("lines are the median across squares, bands the %s, %s", ml_range_label(), if (identical(input$ml_step, "year")) "by year" else "by month"),
+                                      time = sprintf("lines are the median across squares, bands the %s, %s", ml_range_label(), if (identical(input$ml_step, "season")) "season by season" else "by month"),
                                       season = sprintf("lines are the median for each calendar month across squares and years, bands the %s", ml_range_label()))),
              srcs = srcs_of(ids)) },
       sq_plot = { cells <- sq_cells()
-        list(title = sprintf("%s at %.2f°N, %.2f°W", L$label, mean(env$lat[cells]), -mean(env$lon[cells])),
+        list(title = sprintf("%s at %s", L$label, ll_text(mean(env$lat[cells]), mean(env$lon[cells]))),
              caption = sprintf("Monthly %s (%s) in one square; months in the time window (%s) highlighted.", tolower(L$label), L$units, win_text()),
              srcs = srcs_of(input$layer)) },
       pin_plot = { V <- env$vars[[input$pin_var]]
@@ -1836,7 +2085,12 @@ server <- function(input, output, session) {
     if (e$dir == "del") { report(it[-i]); return() }
     j <- i + if (e$dir == "up") -1 else 1
     if (j >= 1 && j <= length(it)) { it[c(i, j)] <- it[c(j, i)]; report(it) } })
-  observeEvent(input$rep_clear, report(list()))
+  rep_undo <- reactiveVal(NULL)
+  observeEvent(input$rep_clear, { if (!length(report())) return()
+    rep_undo(report()); report(list())
+    showNotification(id = "rep_clear_note", duration = 8, span("Report cleared. ", actionLink("rep_undo", "Undo", style = "font-weight:600"))) })
+  observeEvent(input$rep_undo, { req(rep_undo()); report(rep_undo()); rep_undo(NULL); removeNotification("rep_clear_note") })
+  observe(session$sendCustomMessage("rep_empty", length(report()) == 0))   # the download buttons do nothing while empty
   output$rep_n <- renderText({ n <- length(report()); if (n) n else "" })
 
   output$rep_items <- renderUI({
@@ -1855,7 +2109,7 @@ server <- function(input, output, session) {
         if (length(x$lines)) tags$ul(class = "rep-lines", lapply(x$lines, tags$li)),
         p(class = "small mb-1", x$caption),
         div(class = "small mb-2", span(class = "text-muted me-1", "Data:"), lapply(x$srcs, function(k) span(class = "me-1", src_badge(k))),
-            if (isTRUE(x$private)) span(class = "text-danger ms-1", "Contains Maine DMR survey data: private, do not distribute.")),
+            if (isTRUE(x$private)) span(class = "text-danger ms-1", sprintf("Private: contains %s; do not distribute.", private_text(x$srcs)))),
         tags$textarea(class = "form-control form-control-sm rep-note", rows = 2, placeholder = "Add a note or interpretation (optional)",
                       onchange = sprintf("Shiny.setInputValue('rep_note', {id: '%s', text: this.value}, {priority: 'event'})", x$id), x$note))
     }))
@@ -1869,7 +2123,7 @@ server <- function(input, output, session) {
     by <- trimws(input$rep_author %||% "")
     head <- sprintf("<h1>%s</h1><p class='by'>%s%s.%s</p>", esc(input$rep_title %||% "Report"), if (nzchar(by)) paste0(esc(by), ". ") else "",
                     format(Sys.Date(), "%Y-%m-%d"),
-                    if (private) " <span class='priv'>Private: contains Maine DMR survey data; not for publication or distribution.</span>" else "")
+                    if (private) sprintf(" <span class='priv'>Private: contains %s; not for publication or distribution.</span>", esc(private_text(keys))) else "")
     intro <- if (nzchar(trimws(input$rep_intro %||% ""))) sprintf("<p>%s</p>", gsub("\n", "<br>", esc(input$rep_intro))) else ""
     body <- paste(vapply(seq_along(it), function(i) { x <- it[[i]]
       sprintf("<section><h2>%d. %s</h2>%s%s<p class='cap'>%s</p>%s<p class='src'>Data: %s</p></section>", i, esc(x$title),
@@ -1889,11 +2143,11 @@ server <- function(input, output, session) {
             .cap{font-size:.92rem}.note{background:#f4f4f8;border-left:3px solid #277F8E;padding:.4rem .7rem;font-size:.92rem}
             .src{font-size:.8rem;color:#6b6880}section{page-break-inside:avoid}footer{margin-top:2rem;border-top:1px solid #ececf2;font-size:.85rem}
             @media print{body{margin:0}}"
-    sprintf("<!DOCTYPE html><html><head><meta charset='utf-8'><title>%s</title><style>%s</style></head><body>%s%s%s%s<footer><h2>Data sources</h2><ul>%s</ul>%s<p class='src'>Made with the Sea data explorer.</p></footer></body></html>",
+    sprintf("<!DOCTYPE html><html><head><meta charset='utf-8'><title>%s</title><style>%s</style></head><body>%s%s%s%s<footer><h2>Data sources</h2><ul>%s</ul>%s<p class='src'>Made with the Sea Data Explorer.</p></footer></body></html>",
             esc(input$rep_title %||% "Report"), css, head, intro, body, "", src_rows, dm)
   }
   output$rep_dl <- downloadHandler(
-    filename = function() paste0(gsub("[^A-Za-z0-9]+", "-", trimws(input$rep_title %||% "report")), "-", format(Sys.Date(), "%Y%m%d"), ".html"),
+    filename = function() rep_file(".html"),
     content = function(file) writeLines(report_html(), file, useBytes = TRUE))
   # The same report as a Word document (officer): title, byline, introduction, then each item with its picture,
   # results, caption, note and sources, then the data sources. Pictures are the PNGs taken in the browser.
@@ -1907,7 +2161,7 @@ server <- function(input, output, session) {
     by <- trimws(input$rep_author %||% "")
     d <- officer::body_add_fpar(d, officer::fpar(officer::ftext(sprintf("%s%s.", if (nzchar(by)) paste0(by, ". ") else "", format(Sys.Date(), "%Y-%m-%d")),
                                                                 officer::fp_text(italic = TRUE, color = "#6b6880")),
-      if (private) officer::ftext(" Private: contains Maine DMR survey data; not for publication or distribution.",
+      if (private) officer::ftext(sprintf(" Private: contains %s; not for publication or distribution.", private_text(keys)),
                                   officer::fp_text(bold = TRUE, color = "#B3261E"))))
     if (nzchar(trimws(input$rep_intro %||% ""))) d <- officer::body_add_par(d, input$rep_intro, style = "Normal")
     for (i in seq_along(it)) { x <- it[[i]]
@@ -1932,8 +2186,36 @@ server <- function(input, output, session) {
     print(d, target = file)
   }
   output$rep_docx <- downloadHandler(
-    filename = function() paste0(gsub("[^A-Za-z0-9]+", "-", trimws(input$rep_title %||% "report")), "-", format(Sys.Date(), "%Y%m%d"), ".docx"),
+    filename = function() rep_file(".docx"),
     content = function(file) report_docx(file))
+  # Save both report files to a cloud folder, a folder on this computer, or a server (SFTP). The choice is kept for
+  # the next visit (prefs.rds in the app's data folder).
+  rep_file <- function(ext) paste0(gsub("[^A-Za-z0-9]+", "-", trimws(input$rep_title %||% "report")), "-", format(Sys.Date(), "%Y%m%d"), ext)
+  session$onFlushed(function() { p <- prefs()
+    if (!is.null(p$rep_dest)) updateSelectInput(session, "rep_dest", selected = p$rep_dest)
+    if (!is.null(p$rep_dest_path)) updateTextInput(session, "rep_dest_path", value = p$rep_dest_path)
+    if (!is.null(p$rep_host)) updateTextInput(session, "rep_host", value = p$rep_host) })
+  observeEvent(input$rep_save, {
+    msg <- function(cls, ...) output$rep_save_msg <- renderUI(div(class = paste("alert py-2 small mt-2", cls), ...))
+    if (!length(report())) return(msg("alert-warning", "The report is empty: add charts or results first."))
+    dest <- input$rep_dest; sub <- trimws(input$rep_dest_path %||% "")
+    tmp <- file.path(tempfile("report"), c(rep_file(".html"), rep_file(".docx"))); dir.create(dirname(tmp[1]))
+    r <- tryCatch({
+      writeLines(report_html(), tmp[1], useBytes = TRUE); report_docx(tmp[2])
+      if (identical(dest, "server")) {
+        host <- trimws(input$rep_host %||% ""); if (!nzchar(host) || !nzchar(sub)) stop("give the server (user@host) and a folder on it")
+        sftp_put(list(host = host), tmp, sub); paste0(host, ":", sub)
+      } else {
+        dir <- if (identical(dest, "local")) path.expand(sub) else file.path(dest, sub)
+        if (identical(dest, "local") && !nzchar(sub)) stop("give the full path of a folder")
+        dir.create(dir, recursive = TRUE, showWarnings = FALSE)
+        if (!all(file.copy(tmp, dir, overwrite = TRUE))) stop("could not write to ", dir)
+        normalizePath(dir)
+      } }, error = function(e) e)
+    if (inherits(r, "error")) return(msg("alert-danger", "Not saved: ", conditionMessage(r), "."))
+    set_pref(rep_dest = dest, rep_dest_path = sub, rep_host = input$rep_host %||% "")
+    msg("alert-success", sprintf("Saved %s and %s to %s.", basename(tmp[1]), basename(tmp[2]), r))
+  })
   observeEvent(input$rep_print, {
     if (!length(report())) { showNotification("The report is empty.", type = "warning"); return() }
     session$sendCustomMessage("report_print", report_html())
@@ -1952,25 +2234,27 @@ server <- function(input, output, session) {
       v <- finish(L, num, den, min_den(id)); v[!keep] <- NA
       if (L$stat == "sum") v[den == 0] <- NA
       data.table(t = MONTHS, v = v, mon = M_MON, year = M_YEAR)
-    } else {
-      a <- data.table(year = M_YEAR, num, den)[keep, .(num = sum(num), den = sum(den)), by = year]
-      data.table(t = as.Date(paste0(a$year, "-07-01")), v = finish(L, a$num, a$den, min_den(id)), year = a$year, mon = NA_integer_)
+    } else {   # season by season: the selected months of each season pooled (totals for counts and effort)
+      a <- data.table(sy = M_SYEAR, s = M_SEAS, num, den)[keep, .(num = sum(num), den = sum(den)), by = .(sy, s)]
+      data.table(t = season_date(a$sy, a$s), v = finish(L, a$num, a$den, min_den(id)), year = a$sy, mon = a$s,
+                 when = sprintf("%s %d", SEASON_NAMES[a$s], a$sy))
     }
   }
   output$ts_plot <- plotly::renderPlotly({
     L <- layer(); C <- layer_cube(); id <- input$layer
-    if (isTRUE(L$static)) return(plotly::plotly_empty() |> plotly::layout(title = list(text = "Depth does not change over time.", font = list(size = 13))))
+    if (isTRUE(L$static)) return(plotly::plotly_empty() |> plotly::layout(title = list(text = sprintf("%s does not change over time.", L$label), font = list(size = 13))))
     p <- plotly::plot_ly()
     for (g in series_groups()) {
       d <- region_series(g$cells, id, L, C, input$ts_step, mon_sel())
       if (isTRUE(input$ts_anom)) {
-        if (input$ts_step == "month") d[, v := v - mean(v, na.rm = TRUE), by = mon] else d[, v := v - mean(v, na.rm = TRUE)]
+        d[, v := v - mean(v, na.rm = TRUE), by = mon]   # each calendar month, or each season, against its own mean
       }
-      p <- p |> plotly::add_trace(data = d, x = ~t, y = ~v, type = "scatter", mode = if (input$ts_step == "year") "lines+markers" else "lines",
+      p <- p |> plotly::add_trace(data = d, x = ~t, y = ~v, type = "scatter", mode = if (input$ts_step == "season") "lines+markers" else "lines",
                                   name = g$name, line = list(color = g$col, width = if (g$name == "Whole map") 1.2 else 2,
                                                              dash = if (g$name == "Whole map") "dot" else "solid"),
-                                  marker = if (input$ts_step == "year") list(color = g$col, size = 5), connectgaps = FALSE,
-                                  hovertemplate = paste0("%{x|", if (input$ts_step == "year") "%Y" else "%b %Y", "}: %{y:.3g} ", L$units, "<extra>", g$name, "</extra>"))
+                                  marker = if (input$ts_step == "season") list(color = g$col, size = 5), connectgaps = FALSE,
+                                  text = if (input$ts_step == "season") d$when else format(d$t, "%b %Y"),
+                                  hovertemplate = paste0("%{text}: %{y:.3g} ", L$units, "<extra>", g$name, "</extra>"))
     }
     shade <- list(type = "rect", xref = "x", yref = "paper", y0 = 0, y1 = 1, fillcolor = "rgba(120,120,120,0.12)", line = list(width = 0),
                   x0 = as.Date(paste0(input$years[1], "-01-01")), x1 = as.Date(paste0(input$years[2], "-12-31")))
@@ -1983,13 +2267,14 @@ server <- function(input, output, session) {
   # ---- Seasonal cycle -------------------------------------------------------------------------------------------
   output$season_plot <- plotly::renderPlotly({
     L <- layer(); C <- layer_cube(); id <- input$layer
-    if (isTRUE(L$static)) return(plotly::plotly_empty() |> plotly::layout(title = list(text = "Depth does not change through the year.", font = list(size = 13))))
+    if (isTRUE(L$static)) return(plotly::plotly_empty() |> plotly::layout(title = list(text = sprintf("%s does not change through the year.", L$label), font = list(size = 13))))
     yr <- M_YEAR >= input$years[1] & M_YEAR <= input$years[2]
     p <- plotly::plot_ly()
     for (g in series_groups()) {
       num <- colSums(C$num[g$cells, , drop = FALSE]); den <- colSums(C$den[g$cells, , drop = FALSE])
       d <- data.table(mon = M_MON, year = M_YEAR, num, den)[yr]
-      pooled <- d[, .(v = finish(L, sum(num), sum(den), min_den(id))), by = mon]
+      # A total (effort, counts) is a mean of the yearly totals; other layers pool every year's data.
+      pooled <- if (L$stat == "sum") d[, .(v = mean(num)), by = mon] else d[, .(v = finish(L, sum(num), sum(den), min_den(id))), by = mon]
       spread <- d[, .(v = finish(L, num, den, min_den(id)), mon)][, .(sd = sd(v, na.rm = TRUE), n = sum(!is.na(v))), by = mon]
       a <- merge(data.table(mon = 1:12), merge(pooled, spread, by = "mon"), by = "mon", all.x = TRUE)
       a[L$stat == "sum" & v == 0, v := NA]
@@ -2053,7 +2338,7 @@ server <- function(input, output, session) {
                                                   text = sprintf("Spearman ρ = %.2f, n = %s", rho, format(nrow(d), big.mark = ",")))),
                           legend = list(orientation = "h", y = -0.2), margin = list(t = 10))
     } else {
-      nb <- max(3, min(20, input$rel_bins %||% 8))
+      nb <- max(3, min(20, input$rel_bins %|NA|% 8))   # an emptied box means the default
       br <- unique(stats::quantile(if (Lx$log) logv(Lx, d$x) else d$x, seq(0, 1, length.out = nb + 1), names = FALSE))
       if (Lx$log) { br <- 10^br; br[1] <- min(br[1], min(d$x)) }
       req(length(br) > 2)
@@ -2078,7 +2363,7 @@ server <- function(input, output, session) {
   # ---- Area profiles --------------------------------------------------------------------------------------------
   profile <- reactive({
     r <- region_list(); if (length(r)) names(r) <- vapply(names(r), aname, ""); r <- c(list(`Whole map` = which(OCEAN)), r)
-    L <- all_layers(); idx <- idx_a()
+    L <- all_layers(); idx <- idx_a(); req(length(L) > 0)
     rows <- lapply(names(L), function(id) {
       C <- cube(id); vals <- vapply(r, function(cc) finish(L[[id]], sum(C$num[cc, idx]), sum(C$den[cc, idx]), min_den(id)), 0)
       data.table(Layer = L[[id]]$label, Units = L[[id]]$units, Source = src_info(L[[id]]$src %||% "user")$short, t(vals))
@@ -2086,6 +2371,7 @@ server <- function(input, output, session) {
     d <- rbindlist(rows); setnames(d, c("Layer", "Units", "Source", names(r))); d
   })
   output$profile <- DT::renderDT({
+    validate(need(length(all_layers()) > 0, "No layers yet: connect a data source in the Data tab."))
     d <- copy(profile()); for (k in names(d)[-(1:3)]) set(d, j = k, value = fmt(d[[k]]))
     DT::datatable(d, rownames = FALSE, options = list(dom = "t", pageLength = 50, ordering = FALSE), class = "compact stripe")
   })
@@ -2136,8 +2422,20 @@ server <- function(input, output, session) {
 
   # ---- Connected sources: status and the add-a-source form ------------------------------------------------------
   observeEvent(input$conn_check, { r <- conn_refresh(force = FALSE)
-    showNotification(if (is.null(r) || !nrow(r)) "No connectors." else sprintf("Checked %d source%s: %s.", nrow(r), if (nrow(r) == 1) "" else "s",
-      paste(sprintf("%s %s", r$id, r$action), collapse = ", ")), duration = 5) })
+    nm <- function(id) conns()[[id]]$spec$name %||% id
+    act <- c(unchanged = "no change", built = "updated", fetching = "downloading", error = "error")
+    showNotification(if (is.null(r) || !nrow(r)) "No connected sources yet. Add one below." else sprintf("Checked %d source%s: %s.", nrow(r), if (nrow(r) == 1) "" else "s",
+      paste(sprintf("%s (%s)", vapply(r$id, nm, ""), act[r$action] %|NA|% r$action), collapse = ", ")), duration = 6) })
+  # Remove a connected source: its connector file is deleted (the next check removes its built layers). Uploaded
+  # files are left where they are.
+  observeEvent(input$conn_rm, { id <- input$conn_rm; b <- conns()[[id]]; req(b)
+    showModal(modalDialog(title = sprintf("Remove '%s'?", b$spec$name %||% id),
+      p(sprintf("Its layers leave the map and the connector file connectors/%s.yml is deleted. The data files themselves are not touched.", id)),
+      footer = tagList(modalButton("Cancel"), actionButton("conn_rm_ok", "Remove", class = "btn-danger")))) ; conn_rm_id(id) })
+  conn_rm_id <- reactiveVal(NULL)
+  observeEvent(input$conn_rm_ok, { id <- req(conn_rm_id()); nm <- conns()[[id]]$spec$name %||% id; removeModal()
+    unlink(file.path(CONN_DIR, paste0(id, ".yml"))); conn_refresh(force = FALSE); last_sig <<- conn_sig(); conns(load_conns())
+    showNotification(sprintf("Removed '%s'.", nm), duration = 4) })
   output$conn_tbl <- renderUI({
     B <- conns()
     if (!length(B)) return(p(class = "text-muted small", "No connected sources yet."))
@@ -2148,10 +2446,12 @@ server <- function(input, output, session) {
                       div(class = if (b$status == "error") "text-danger" else "text-muted", b$message)),
               tags$td(paste(vapply(b$layers, function(l) l$meta$label %||% "", ""), collapse = "; ")),
               tags$td(style = "white-space:nowrap", S$dates), tags$td(style = "white-space:nowrap", format(b$built, "%d %b %H:%M")),
-              tags$td(class = "text-muted", sprintf("%s: %s", sp$source$type, S$file)),
-              tags$td(if (isTRUE(S$private)) span(class = "text-danger", S$use) else S$use)) })
+              tags$td(class = "text-muted", sprintf("%s: %s", c(file = "File", folder = "Folder", url = "Web", server = "Server", datamatch = "Download", obis = "OBIS")[[sp$source$type]] %||% sp$source$type, S$file)),
+              tags$td(if (isTRUE(S$private)) span(class = "text-danger", S$use) else S$use),
+              tags$td(tags$button(type = "button", class = "btn btn-sm btn-link text-danger p-0", title = "Remove this source",
+                                  onclick = send("conn_rm", sprintf("'%s'", b$id)), "Remove"))) })
     tags$table(class = "table table-sm src-tbl mb-0",
-      tags$thead(tags$tr(lapply(c("Source", "Name", "Status", "Layers", "Dates", "Last built", "Reads from", "Use"), tags$th))),
+      tags$thead(tags$tr(lapply(c("Source", "Name", "Status", "Layers", "Dates", "Last built", "Reads from", "Use", ""), tags$th))),
       tags$tbody(rows))
   })
 
@@ -2189,15 +2489,51 @@ server <- function(input, output, session) {
       paste0(if (n_dup) paste0("; ", pl(n_dup, "duplicate"), " left out") else "", if (n_other) paste0("; ", pl(n_other, "other file"), " left out") else ""),
       u$name[1])) })
 
+  # Cloud or network folder: a small file browser. The list holds "every table file in this folder", the subfolders
+  # (choosing one opens it) and the table files; the source reads the chosen file, or the whole folder.
+  cloud_dir <- reactiveVal(NULL)
+  observeEvent(input$cs_cloud_root, cloud_dir(input$cs_cloud_root))
+  output$cs_cloud_where <- renderUI({ d <- req(cloud_dir()); rel <- substring(d, nchar(input$cs_cloud_root) + 2)
+    div(class = "small text-muted mb-1", "In: ", tags$b(names(CLOUD)[match(input$cs_cloud_root, CLOUD)] %|NA|% basename(input$cs_cloud_root)), if (nzchar(rel)) paste0(" / ", gsub("/", " / ", rel))) })
+  observe({ d <- req(cloud_dir())
+    sub <- list.dirs(d, full.names = FALSE, recursive = FALSE); sub <- sub[nzchar(sub) & !startsWith(sub, ".")]
+    f <- list.files(d, pattern = CONN_EXT, ignore.case = TRUE)
+    ch <- c(setNames("", sprintf("✓ Every table file in this folder (%d)", length(f))),
+            if (d != input$cs_cloud_root) c("◂ Up one folder" = ".."), if (length(sub)) setNames(paste0("dir:", sub), paste0("▸ ", sub, "/")), if (length(f)) setNames(f, f))
+    updateSelectInput(session, "cs_cloud_item", choices = ch, selected = "") })
+  observeEvent(input$cs_cloud_item, { it <- input$cs_cloud_item
+    if (identical(it, "..")) cloud_dir(dirname(cloud_dir())) else if (startsWith(it %||% "", "dir:")) cloud_dir(file.path(cloud_dir(), sub("^dir:", "", it))) })
+  cloud_path <- reactive({ d <- req(cloud_dir()); it <- input$cs_cloud_item %||% ""
+    if (!nzchar(it) || it == ".." || startsWith(it, "dir:")) d else file.path(d, it) })
+  # Server (SFTP): the source as the form describes it, and a look at what it would read.
+  srv_src <- reactive({ h <- trimws(input$cs_host %||% ""); pth <- trimws(input$cs_rpath %||% ""); req(nzchar(h), nzchar(pth))
+    c(list(type = "server", host = h, path = pth), if (!is.na(input$cs_port %||% NA) && input$cs_port != 22) list(port = as.integer(input$cs_port)),
+      if (nzchar(trimws(input$cs_key %||% ""))) list(key = trimws(input$cs_key))) })
+  srv_look <- reactiveVal(NULL)
+  observeEvent(input$cs_srv_test, srv_look(tryCatch({ l <- sftp_list(srv_src()); list(n = nrow(l), first = if (nrow(l)) sftp_get(srv_src(), 1)) },
+                                                   error = function(e) list(err = conditionMessage(e)))))
+  observeEvent(list(input$cs_host, input$cs_rpath, input$cs_port, input$cs_key), srv_look(NULL), ignoreInit = TRUE)
+  output$cs_srv_note <- renderUI({ x <- srv_look(); if (is.null(x)) return(NULL)
+    if (!is.null(x$err)) span(class = "small text-danger", x$err)
+    else if (!x$n) span(class = "small text-danger", "Reached the server, but no .csv, .tsv or .txt file is there.")
+    else span(class = "small text-success", sprintf("Found %d table file%s; columns are read from %s.", x$n, if (x$n == 1) "" else "s", basename(x$first))) })
+
+  output$cs_priv_note <- renderUI({
+    away <- input$cs_type %in% c("cloud", "server", "url") || (identical(input$cs_type, "upload") && nzchar(input$cs_up_dest %||% ""))
+    if (identical(input$cs_access, "private") && away) div(class = "form-text text-danger mt-n2 mb-2", "These files are also kept outside ",
+      "this computer. Keep private data only where your organization allows them (for example its own OneDrive or server).") })
+  cs_url_d <- debounce(reactive(input$cs_url), 800); cs_path_d <- debounce(reactive(input$cs_path), 800)   # read once typing pauses
   # First rows of the data the form points at, to pick columns from.
   cs_sample <- reactive({
     rd <- function(x) tryCatch(fread(x, nrows = 5000, showProgress = FALSE), error = function(e) NULL)   # enough rows to guess columns from
     switch(input$cs_type,
       upload = , folder = { u <- req(cs_up()); rd(u$datapath[1]) },
-      path = { pth <- path.expand(trimws(req(input$cs_path)))
-               if (dir.exists(pth)) { f <- list.files(pth, pattern = "\\.(csv|tsv|txt)$", full.names = TRUE); req(length(f) > 0); rd(f[1]) }
+      path = , cloud = { pth <- if (input$cs_type == "cloud") cloud_path() else path.expand(trimws(req(cs_path_d())))
+               if (dir.exists(pth)) { f <- list.files(pth, pattern = CONN_EXT, ignore.case = TRUE, full.names = TRUE); req(length(f) > 0); rd(f[1]) }
                else if (file.exists(pth)) rd(pth) else NULL },
-      url = { u <- trimws(req(input$cs_url)); req(grepl("^https?://", u)); rd(u) })
+      url = { u <- trimws(req(cs_url_d())); req(grepl("^(https?|ftps?)://", u)); rd(direct_url(u)) },
+      server = { x <- req(srv_look()); req(length(x$first)); rd(x$first) },
+      NULL)
   })
   cs_guess <- reactive({ d <- cs_sample(); if (is.null(d)) NULL else guess_columns(d, G) })
   # Copernicus setup checklist and help (datamatch choice of the form).
@@ -2221,10 +2557,26 @@ server <- function(input, output, session) {
     v <- pmin(pmax(input$cs_erd_years, lo), hi)
     updateSliderInput(session, "cs_erd_years", min = lo, max = hi, value = v) })
 
+  # Check OBIS: whether each name is known to OBIS, and how many records it holds over the map area and the years.
+  obis_note <- reactiveVal(NULL); output$cs_obis_note <- renderUI(obis_note())
+  observeEvent(input$cs_obis_taxa, obis_note(NULL), ignoreNULL = FALSE)
+  observeEvent(input$cs_obis_test, {
+    tx <- trimws(input$cs_obis_taxa); tx <- tx[nzchar(tx)]
+    if (!length(tx)) { obis_note(span(class = "small text-danger", "Type a scientific name first.")); return() }
+    r <- tryCatch(obis_check(list(taxa = as.list(tx), years = as.list(input$cs_obis_years)), G), error = function(e) e)
+    if (inherits(r, "error")) { obis_note(span(class = "small text-danger", "OBIS could not be reached: ", conditionMessage(r))); return() }
+    obis_note(span(class = "small", lapply(seq_len(nrow(r)), function(i) span(class = if (!r$found[i] || r$records[i] %in% 0) "text-danger d-block" else "text-success d-block",
+      if (!r$found[i]) sprintf("%s: not a name OBIS knows (check the spelling; use the scientific name).", r$taxon[i])
+      else sprintf("%s (%s): %s records here in %s.", r$taxon[i], tolower(r$rank[i]), format(r$records[i], big.mark = ","),
+                   paste(unique(input$cs_obis_years), collapse = "–")))))) })
+
   output$cs_cols <- renderUI({
-    if (input$cs_type %in% c("datamatch", "erddap")) return(p(class = "small text-muted", "Not needed: datamatch downloads come with positions and dates."))
+    if (input$cs_type %in% c("datamatch", "erddap", "obis")) return(p(class = "small text-muted", "Not needed: downloaded records already have positions and dates."))
     d <- cs_sample()
-    if (is.null(d)) return(p(class = "small text-muted", "Point to the data above to see its columns."))
+    if (is.null(d)) return(p(class = "small text-muted", if (identical(input$cs_type, "server")) "Press Look on the server to see the columns."
+      else if (identical(input$cs_type, "path") && nzchar(trimws(input$cs_path %||% "")) && !file.exists(path.expand(trimws(input$cs_path))))
+        span(class = "text-danger", "Nothing found at that path. Check it, or use Upload.")
+      else "Point to the data above to see its columns."))
     gs <- cs_guess(); nm <- names(d); ev <- function(k) div(class = "form-text mt-n2 mb-1", gs$why[[k]] %||% "")
     tagList(
       p(class = "small mb-1", "Guessed from the column names and values; check each one."),
@@ -2250,9 +2602,21 @@ server <- function(input, output, session) {
   cs_id <- reactive({
     nm <- trimws(input$cs_name %||% "")
     if (!nzchar(nm) && identical(input$cs_type, "datamatch") && length(input$cs_dm_vars)) nm <- paste(c("copernicus", input$cs_dm_vars), collapse = "_")
+    if (!nzchar(nm) && identical(input$cs_type, "obis") && length(input$cs_obis_taxa)) nm <- paste(c("obis", input$cs_obis_taxa), collapse = "_")
     if (!nzchar(nm) && identical(input$cs_type, "erddap") && length(input$cs_erd_v)) nm <- paste(c("erddap", input$cs_erd_ds, input$cs_erd_v), collapse = "_")
     n <- gsub("^_|_$", "", gsub("[^a-z0-9]+", "_", tolower(nm))); if (nzchar(n)) n else "new_source" })
   cs_spec <- reactive({
+    if (identical(input$cs_type, "obis")) {
+      tx <- req(trimws(input$cs_obis_taxa)); tx <- unique(tx[nzchar(tx)]); req(length(tx)); y <- input$cs_obis_years
+      nm <- if (nzchar(trimws(input$cs_name %||% ""))) trimws(input$cs_name) else paste("OBIS:", paste(tx, collapse = ", "))
+      lay <- lapply(tx, function(t) list(id = obis_slug(t), label = paste("Records of", t), units = "records", stat = "sum", value = paste0("obis_", obis_slug(t))))
+      if (length(tx) > 1) lay <- c(lay, list(list(id = "records", label = "Records, all names", units = "records", stat = "count")))
+      return(list(id = cs_id(), name = nm, short = nm, provider = if (nzchar(trimws(input$cs_provider %||% ""))) trimws(input$cs_provider) else "OBIS (Ocean Biodiversity Information System)",
+                  what = paste("Occurrence records of", paste(tx, collapse = ", ")), access = input$cs_access,
+                  use = if (input$cs_access == "private") "Private: keep on this machine, do not share" else "Public; cite OBIS and the source datasets",
+                  source = list(type = "obis", taxa = as.list(tx), years = if (y[1] == y[2]) y[1] else as.list(y)),
+                  layers = lay))
+    }
     if (identical(input$cs_type, "erddap")) {
       ds <- req(input$cs_erd_ds); v <- req(input$cs_erd_v); y <- input$cs_erd_years; D <- ERD[[ds]]
       lab <- unname(ERD_LABEL[v] %|NA|% v); lab[is.na(lab)] <- v[is.na(lab)]
@@ -2278,52 +2642,62 @@ server <- function(input, output, session) {
     req(input$cs_lat, input$cs_lon); static <- !nzchar(input$cs_date %||% "")
     id <- cs_id()
     src <- switch(input$cs_type,
-      upload = , folder = list(type = "folder", path = normalizePath(file.path(CONN_INBOX, id), mustWork = FALSE), pattern = "\\.(csv|tsv|txt)$"),
-      path = { pth <- normalizePath(path.expand(trimws(input$cs_path)), mustWork = FALSE)
+      upload = , folder = list(type = "folder", pattern = "\\.(csv|tsv|txt)$", path = normalizePath(mustWork = FALSE,
+        if (nzchar(input$cs_up_dest %||% "")) file.path(input$cs_up_dest, "Sea Data Explorer", id) else file.path(CONN_INBOX, id))),
+      server = srv_src(),
+      path = , cloud = { pth <- normalizePath(if (input$cs_type == "cloud") cloud_path() else path.expand(trimws(input$cs_path)), mustWork = FALSE)
                if (dir.exists(pth)) list(type = "folder", path = pth, pattern = "\\.(csv|tsv|txt)$") else list(type = "file", path = pth) },
-      url = list(type = "url", url = trimws(input$cs_url), refresh_minutes = input$cs_minutes %||% 60))
+      url = list(type = "url", url = trimws(input$cs_url), refresh_minutes = max(5, input$cs_minutes %|NA|% 60)))
     lay <- lapply(seq_along(input$cs_vals), function(i) { v <- input$cs_vals[i]
       lab <- trimws(input[[paste0("cs_vl_", i)]] %||% ""); un <- trimws(input[[paste0("cs_vu_", i)]] %||% "")
       list(id = tolower(gsub("[^A-Za-z0-9]+", "_", v)), label = if (nzchar(lab)) lab else v, units = un, stat = "mean", value = v) })
-    if (isTRUE(input$cs_count)) lay <- c(lay, list(list(id = "records", label = "Records", units = "records", stat = "count")))
-    list(id = id, name = trimws(input$cs_name), short = trimws(input$cs_name), provider = trimws(input$cs_provider %||% ""),
+    if (isTRUE(input$cs_count)) lay <- c(lay, list(list(id = "records", label = "Number of records", units = "records", stat = "count")))
+    Filter(Negate(is.null), list(id = id, name = trimws(input$cs_name), short = trimws(input$cs_name), provider = trimws(input$cs_provider %||% ""),
          what = trimws(input$cs_name), access = input$cs_access,
          use = if (input$cs_access == "private") "Private: keep on this machine, do not share" else "Public",
          source = src, static = if (static) TRUE, columns = c(list(lat = input$cs_lat, lon = input$cs_lon), if (!static) list(date = input$cs_date)),
-         layers = lay)
+         layers = lay))
   })
   output$cs_yaml <- renderText({ s <- tryCatch(cs_spec(), error = function(e) NULL)
     if (is.null(s)) "Point to the data and pick its columns to see the connector." else yaml::as.yaml(s) })
   cs_msg <- reactiveVal(NULL); output$cs_msg <- renderUI(cs_msg())
+  observeEvent(input$cs_show, bslib::nav_select("nav", "Explore"))
   observeEvent(input$cs_save, {
     s <- tryCatch(cs_spec(), error = function(e) NULL)
-    if (is.null(s)) { cs_msg(div(class = "alert alert-warning py-2 small mt-2", "Point to the data and pick its columns first.")); return() }
+    if (is.null(s)) { cs_msg(div(class = "alert alert-warning py-2 small mt-2", switch(input$cs_type,
+      datamatch = if (is.null(DM_VARS)) "Install datamatch first (see the checklist above)." else "Pick at least one variable.",
+      erddap = if (is.null(ERD)) "Install datamatch first (see the note above)." else "Pick at least one variable.",
+      obis = "Type at least one scientific name and press Enter.",
+      server = "Press Look on the server, then check the columns.",
+      "Point to the data and check its columns first."))); return() }
     if (!nzchar(s$name)) { cs_msg(div(class = "alert alert-warning py-2 small mt-2", "Give the source a name.")); return() }
     bad <- check_spec(s)
     if (length(bad)) { cs_msg(div(class = "alert alert-danger py-2 small mt-2", paste(bad, collapse = "; "))); return() }
     if (file.exists(file.path(CONN_DIR, paste0(s$id, ".yml")))) {
-      cs_msg(div(class = "alert alert-warning py-2 small mt-2", sprintf("A source called '%s' is already connected: choose another name, or edit connectors/%s.yml.", s$id, s$id))); return() }
+      cs_msg(div(class = "alert alert-warning py-2 small mt-2", sprintf("A source named '%s' is already connected (connectors/%s.yml): choose another name.", s$name, s$id))); return() }
     if (input$cs_type %in% c("upload", "folder")) {
       dir.create(s$source$path, recursive = TRUE, showWarnings = FALSE)
       u <- cs_up(); file.copy(u$datapath, file.path(s$source$path, u$name), overwrite = TRUE)
     }
     path <- write_spec(s, CONN_DIR)
-    if (identical(s$source$type, "datamatch")) {   # long download: in a separate R process; the 30-second check loads the result
+    if (s$source$type %in% c("datamatch", "obis")) {   # long download: in a separate R process; the 30-second check loads the result
       b <- tryCatch(build_in_background(path, G, MONTHS, CONN_OUT, source_fingerprint(read_spec(path)), ROOT), error = function(e) e)
       if (inherits(b, "error")) { cs_msg(div(class = "alert alert-danger py-2 small mt-2", sprintf("Saved connectors/%s.yml, but the download could not start: %s", s$id, conditionMessage(b)))); return() }
       last_sig <<- conn_sig(); conns(load_conns())
-      cs_msg(div(class = "alert alert-info py-2 small mt-2", sprintf("Downloading '%s' with datamatch: %s. ", s$name, paste(unlist(s$source$vars), collapse = ", ")),
+      cs_msg(div(class = "alert alert-info py-2 small mt-2", if (s$source$type == "obis") sprintf("Downloading '%s' from OBIS. ", s$name)
+                 else sprintf("Downloading '%s' with datamatch: %s. ", s$name, paste(unlist(s$source$vars), collapse = ", ")),
         "The app stays usable; the layers appear in the layer list when the download finishes. Progress is under Connected sources above."))
       return()
     }
     b <- build_source(path, G, MONTHS, CONN_OUT)
     last_sig <<- conn_sig(); conns(load_conns())
     if (b$status == "ok") {
-      cs_msg(div(class = "alert alert-success py-2 small mt-2", sprintf("Connected '%s': %s. Its layers are in the layer list under '%s'.",
+      cs_msg(div(class = "alert alert-success py-2 small mt-2", sprintf("Connected '%s': %s. Its layers are in the layer list under '%s'. ",
         s$name, b$message, sprintf("%s — %s", s$name, if (nzchar(s$provider)) s$provider else "connected source")),
+        actionLink("cs_show", "Show it on the map →", style = "font-weight:600"),
         if (input$cs_type %in% c("upload", "folder")) div(sprintf("%d file%s copied to %s; new files saved there are picked up automatically.",
                                                    nrow(cs_up()), if (nrow(cs_up()) == 1) "" else "s", s$source$path))))
-      updateSelectInput(session, "layer", selected = sprintf("src:%s:%s", s$id, s$layers[[1]]$id))
+      want_layer(sprintf("src:%s:%s", s$id, s$layers[[1]]$id))
     } else cs_msg(div(class = "alert alert-danger py-2 small mt-2", sprintf("Saved connectors/%s.yml, but it did not build: %s", s$id, b$message)))
   })
 

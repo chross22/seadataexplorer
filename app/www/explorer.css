@@ -1,4 +1,4 @@
-/* Sea data explorer: time window controls, the area toolbar of the Compare map, and the two working tabs. */
+/* Sea Data Explorer: time window controls, the area toolbar of the Compare map, and the two working tabs. */
 
 /* ---- Shared sidebar: hidden on Data and How to use ---- */
 body.no-sidebar .bslib-page-navbar > .bslib-sidebar-layout > .sidebar,
@@ -104,7 +104,7 @@ body.no-sidebar .bslib-sidebar-layout {--_sidebar-width: 0px !important; grid-te
 
 /* ---- Report ---- */
 .add-report {margin-top: 0.4rem;}
-.rep-count:not(:empty) {display: inline-block; margin-left: 0.35rem; background: #FDE725; color: #1d1b2e; border-radius: 999px;
+.rep-count:not(:empty) {display: inline-block; margin-left: 0.35rem; background: #cfe4f6; color: #2f2a55; border-radius: 999px;
                         padding: 0 0.45rem; font-size: 0.72rem; font-weight: 700; line-height: 1.4;}
 .rep-empty {background: #fff; border: 2px dashed #d9d7e6; border-radius: 12px; padding: 1.5rem; text-align: center; color: #6b6880;}
 .rep-item .card-body {padding-top: 0.6rem;}
@@ -217,3 +217,14 @@ body.no-sidebar .bslib-sidebar-layout {--_sidebar-width: 0px !important; grid-te
 .hs-box {border-color: #f1d9a8; background: #fffaf0;}
 .hs-box .form-group {margin-bottom: 0.4rem;} .hs-box label {font-size: 0.75rem;}
 .where-panel .panel-label {text-transform: none; letter-spacing: 0; font-size: 0.75rem;}
+
+/* Map color picker: a swatch of each scale beside its name */
+.pal-opt {display: flex; align-items: center; gap: 0.5rem;}
+.pal-sw {display: inline-block; width: 64px; height: 12px; border-radius: 3px; flex: none; box-shadow: inset 0 0 0 1px rgba(0,0,0,0.08);}
+
+/* Compare: does the difference hold year to year? */
+.cmp-sure li {margin-bottom: 0.25rem; font-size: 0.92rem;}
+.sure-tag {display: inline-block; font-size: 0.75rem; font-weight: 600; padding: 0.05rem 0.45rem; border-radius: 999px; margin-right: 0.2rem;}
+.sure-tag.holds {background: #dcefe3; color: #1d5e36;}
+.sure-tag.mostly {background: #e6eef8; color: #24496f;}
+.sure-tag.unclear {background: #eeecef; color: #55515e;}

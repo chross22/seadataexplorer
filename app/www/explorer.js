@@ -1,4 +1,4 @@
-// Sea data explorer: drawing areas on the Compare map, clickable value boxes, and the shared sidebar.
+// Sea Data Explorer: drawing areas on the Compare map, clickable value boxes, and the shared sidebar.
 //
 // Marking areas. The server sends `areas_cfg` (the area being marked, its color, the tool, and the square grid:
 // west edge, north edge, square size in degrees, and the ids of squares that hold ocean). With the Draw or Erase tool
@@ -127,6 +127,11 @@
   // "Print or save as PDF": the report page is printed from a hidden frame, so the app itself is not printed.
   document.addEventListener("DOMContentLoaded", () => {
     if (!window.Shiny) return;
+    // Download buttons do nothing while the report is empty.
+    Shiny.addCustomMessageHandler("rep_empty", (empty) => {
+      document.querySelectorAll("#rep_dl, #rep_docx").forEach((b) => { b.classList.toggle("disabled", !!empty);
+        b.title = empty ? "Add charts or results to the report first" : ""; });
+    });
     Shiny.addCustomMessageHandler("report_print", (html) => {
       let f = document.getElementById("report-frame");
       if (f) f.remove();

@@ -1,10 +1,10 @@
-# Sea data explorer: setup and connecting data sources
+# Sea Data Explorer: setup and connecting data sources
 
 *C. H. Ross. 2026-12-07. Private: not for publication or distribution.*
 
 ## 1. Scope
 
-This chapter describes how to install the Sea data explorer from a copy with no data in it, set it to a region, and
+This chapter describes how to install the Sea Data Explorer from a copy with no data in it, set it to a region, and
 connect an organization's own data sources: environmental fields, zooplankton samples, and whale surveys. It covers
 the region settings, the connector file that describes a source, one worked case per kind of data, keeping sources
 up to date, and sharing the app. The app itself (maps, areas, periods, charts, report) is explained in its own
@@ -112,13 +112,15 @@ only. The app reads every connector, places each record in its grid cell and mon
 | `name` | yes | Shown as the group heading in the layer list |
 | `short`, `provider`, `what` | no | Shown on the source badge and in the Data tab's list of sources |
 | `access`, `use` | no | `public` or `private`, and the terms of use shown with the data. Private sources are marked in red wherever their values appear, including in reports |
-| `source.type` | yes | `file` (one file), `folder` (every CSV, TSV or TXT file in a folder, read together), `url` (an `http` or `https` address), or `datamatch` (a download, Section 6.1.1) |
-| `source.path` / `source.url` | yes, except `datamatch` | Where the data are |
+| `source.type` | yes | `file` (one file), `folder` (every CSV, TSV or TXT file in a folder, read together), `url` (an `https`, `http`, `ftp` or `ftps` address, or a share link), `server` (a file or folder on a server reached over SFTP, Section 6.6), `datamatch` (a download of environmental fields, Section 6.1.1), or `obis` (species occurrence records from OBIS, Section 6.7) |
+| `source.path` / `source.url` | yes, except `datamatch` and `obis` | Where the data are. For `server`, `path` is the file or folder on the server |
+| `source.host`, `source.port`, `source.key` | `server` only | `user@host`; the SSH port (default 22); an SSH key file (default: the user's own keys) |
 | `source.service`, `source.vars`, `source.years`, `source.dataset`, `source.step_days` | `datamatch` only | What to download (Section 6.1.1) |
+| `source.taxa`, `source.years`, `source.bbox`, `source.refresh_days` | `obis` only | Scientific names; first and last year; `[west, south, east, north]` (default: the map area); days between fetches (default 30). Section 6.7 |
 | `source.pattern` | no | For a folder: which files to read (a regular expression); default `\.(csv\|tsv\|txt)$` |
 | `source.delimiter` | no | Column separator; detected when omitted |
 | `source.refresh_minutes` | no | For a web address that gives no change marker: how often to fetch again (default 60) |
-| `columns.lat`, `columns.lon`, `columns.date` | yes, except `datamatch`; no `date` when `static` | The columns holding latitude, longitude (decimal degrees) and date |
+| `columns.lat`, `columns.lon`, `columns.date` | yes, except `datamatch` and `obis`; no `date` when `static` | The columns holding latitude, longitude (decimal degrees) and date |
 | `static` | no | `true` for a field that does not change with time, such as depth: no date column; each square's value is shown in every month |
 | `columns.date_format` | no | Needed only when dates are not in a common form, e.g. `"%d/%m/%Y"` |
 | `filter` | no | Column → list of values to keep, e.g. `species: [Fin whale, Humpback whale]`. Values are compared as text |
@@ -149,7 +151,7 @@ Layer fields:
 | `per` | For `ratio`: the effort column, or a list of columns added together |
 | `scale` | For `ratio`: a multiplier, e.g. `100` for "per 100 km" |
 | `log` | `true` colors the map on a log scale, for values spanning several orders of magnitude |
-| `palette` | Map colors: `viridis` (default), `inferno`, `plasma`, `magma`, `cividis` or `mako` |
+| `palette` | Not used by the map: its colors are chosen in the sidebar (*Map colors*: viridis by default, magma, inferno, plasma, cividis, mako, rocket, turbo, blue–white–red, or grayscale). Accepted for compatibility |
 
 Rows with an empty `value` or `per` are left out of that layer only. A `ratio` pools before dividing, so a square with
 many km of survey weighs more than a square with few, and an area's rate is total animals over total km, not a mean of
@@ -364,11 +366,14 @@ The Data tab's *Add a data source* form connects a source without editing files.
 
 | Choice | Behavior |
 |---|---|
-| Upload files or a folder | *Files…* picks one or more files, *Folder…* a whole folder. Only `.csv`, `.tsv` and `.txt` files are kept; files with identical contents (by MD5) are kept once; repeated names are numbered. The files are copied to `data/incoming/<id>/`, which then works as a watched folder. *Clear* empties both pickers. Uploads are limited to 2 GB in all |
-| File path | A file or folder on the machine running the app, read where it is; changes to it are picked up. For data too large to upload |
-| Web address (URL) | A CSV served over `http` or `https` |
+| Upload files or a folder | *Files…* picks one or more files, *Folder…* a whole folder. Only `.csv`, `.tsv` and `.txt` files are kept; files with identical contents (by MD5) are kept once; repeated names are numbered. The files are copied to `data/incoming/<id>/`, or, with *Keep the files in* set to a cloud folder, to `Sea Data Explorer/<id>/` inside it; that folder then works as a watched folder. *Clear* empties both pickers. Uploads are limited to 2 GB in all |
+| Cloud or network folder | A folder kept in step by OneDrive, Google Drive, Dropbox or Box, or a mounted network drive (Section 6.6). Browsed in the form; a file or the whole folder is read where it is |
+| File path on this computer | A file or folder on the machine running the app, read where it is; changes to it are picked up. For data too large to upload |
+| Web address or share link | A CSV served over `https`, `http`, `ftp` or `ftps`, or a OneDrive, SharePoint, Dropbox or Google Drive share link (Section 6.6) |
+| Server (SFTP, with an SSH key) | A file or folder on a server; *Look on the server* lists it and reads the columns from the first file (Section 6.6) |
 | Download: Copernicus Marine | Section 6.1.1; account setup, Section 6.1.2 |
 | Download: NOAA satellite, ERDDAP | Section 6.1.1; no account |
+| Download: OBIS species records | Section 6.7; no account. *Check OBIS* reports, for each name, whether OBIS knows it and how many records it holds over the map area and the chosen years |
 
 For tables, the columns are guessed and shown with the evidence for each guess, for the user to check. Longitude and
 latitude are taken by name when a column is named so, and otherwise from the values: the numeric columns whose values
@@ -381,11 +386,68 @@ value column chosen and, optionally, a `count` layer, shows the connector it wil
 writes `connectors/<id>.yml` and builds it. Ratios, sums, filters, date ranges and log scales are then set by editing
 that file.
 
+A connected source is removed with *Remove* in its row of the Connected sources table: its connector file is deleted
+and its layers leave the map at once. The data files are not touched.
+
+### 6.6 Cloud folders, share links and servers
+
+Data kept outside the computer running the app are reached in three ways.
+
+| Where the data are | How the app reads them | Set up |
+|---|---|---|
+| OneDrive, Google Drive, Dropbox, Box | Through the provider's sync app, which keeps a folder on this computer in step with the cloud. The folder is read like any other; files the sync app adds or changes are picked up at the next check. Files kept online only are downloaded by the sync app when read | Install the provider's sync app and sign in. The folder then appears under *Cloud or network folder*. On macOS the app looks in `~/Library/CloudStorage`, on Windows in the `OneDrive` folders, and in the home folder for `Dropbox`, `Google Drive` and `Box` |
+| A network drive (smb, afp, nfs, WebDAV) | As a folder, once connected in Finder or File Explorer | Connect the drive. Other folders, for example a Linux mount, are listed with `options(seadata.cloud_folders = c("Lab share" = "/mnt/lab"))` in `.Rprofile` |
+| A share link to one file | Downloaded over `https` by the connector. `direct_url()` (in `R/connectors.R`) turns a OneDrive, SharePoint, Dropbox or Google Drive share link into its direct-download form | The link must be open to anyone who has it. A file shared only within an organization needs a sign-in, which the connector cannot give: read it from the synced folder instead |
+| A server | Listed and fetched with the system `sftp` command (macOS, Linux and Windows 10 or later). Files are compared by name, size and time at each check | An SSH key: create one with `ssh-keygen -t ed25519` and add the public key (`~/.ssh/id_ed25519.pub`) to `~/.ssh/authorized_keys` on the server, or ask its administrator to. Passwords are not used or stored; a server is trusted on first contact and refused if its host key later changes |
+
+Reports are saved to the same places: Report tab → *Save to a cloud folder or server* writes the web page and the Word
+document to a cloud folder, a folder on this computer or a server (SFTP), and remembers the choice in
+`app/data/prefs.rds`.
+
+Private data placed in a cloud folder or on a server are copied to that service. The form warns when a private source
+is kept outside the computer. Keep private data only where the organization allows them.
+
+### 6.7 Species records from OBIS
+
+The Ocean Biodiversity Information System (OBIS) gathers occurrence records of marine species from surveys, museum
+collections and monitoring programs worldwide (Reference 6). An `obis` source downloads the records of named taxa over
+the map area from the OBIS API (`api.obis.org/v3`), which needs no account.
+
+```yaml
+id: obis_right_whale_calanus
+name: "OBIS: Eubalaena glacialis, Calanus finmarchicus"
+provider: OBIS (Ocean Biodiversity Information System)
+use: Public; cite OBIS and the source datasets
+source:
+  type: obis
+  taxa: [Eubalaena glacialis, Calanus finmarchicus]
+  years: [2015, 2020]
+layers:
+  - {id: eubalaena_glacialis, label: Records of Eubalaena glacialis, units: records, stat: sum, value: obis_eubalaena_glacialis}
+  - {id: calanus_finmarchicus, label: Records of Calanus finmarchicus, units: records, stat: sum, value: obis_calanus_finmarchicus}
+  - {id: records, label: "Records, all names", units: records, stat: count}
+```
+
+| Step | Rule |
+|---|---|
+| Names | Scientific names only; common names are not recognized. A genus, family or higher group includes every taxon under it in the WoRMS classification OBIS uses |
+| Query | Per name: the map area's bounding box (or `source.bbox`) as a polygon, 1 January of the first year to 31 December of the last. Absence records and records OBIS's quality checks dropped are excluded (the API's defaults) |
+| Paging | 10,000 records a request, ordered by record id, continued after the last id received |
+| Date | The middle of the record's event date (`date_mid`); the first ten characters of `eventDate` when that is missing |
+| Columns | `lon`, `lat`, `date`, `name` (as reported), `individuals` (the dataset's `individualCount`, often blank), and `obis_<name>` = 1 for each requested name the record falls under. A record under two requested names (a species and its genus) is kept once |
+| Layers | The form makes one `sum` layer of `obis_<name>` per name (*Records of …*) and, for several names, a `count` layer of all records. A square-month with records of other names only is left empty for a name, not shown as 0 |
+| Updates | Fetched again every `refresh_days` (default 30) to pick up newly published datasets, and whenever the connector file changes. The download runs in the background in the app |
+
+OBIS records are presence records. Their number in a square reflects where surveys sampled and reported as much as
+where the animal occurs, and survey coverage changes from year to year. Record counts are therefore not abundance, and
+comparisons between places or years show reporting as well as the animal. For zooplankton and whales with effort, the
+EcoMon-style samples and effort-based survey connectors (Sections 6.2 and 6.3) are the comparable measures.
+
 ## 7. Keeping sources up to date
 
 | Step | Rule |
 |---|---|
-| Change detection | Files and folders: name, size and modification time of every input file. Web addresses: the server's ETag or Last-Modified header, else a new fetch every `refresh_minutes` |
+| Change detection | OBIS sources: the connector file, and a new fetch every `refresh_days` (default 30). Files and folders (cloud and network folders included): name, size and modification time of every input file. Servers: name, size and time of every remote file, listed over SFTP. Web addresses: the server's ETag or Last-Modified header, else a new fetch every `refresh_minutes` |
 | In the app | Every 30 seconds the app rebuilds connectors whose data or connector file changed and reloads them, with a notification. *Check for new data now* on the Data tab runs the same check at once |
 | Outside the app | `Rscript scripts/refresh_sources.R` rebuilds changed sources; `--force` rebuilds all; `--watch 60` keeps checking every 60 seconds. Suitable for a scheduled task |
 | Failures | A source that fails to build keeps its last good layers and shows *Error* with the reason in the Data tab's Connected sources table |
@@ -454,6 +516,9 @@ Local edits to `app/app.R` can conflict with updates.
    computed.
 5. There is no land mask; cells over land are empty rather than hidden.
 6. The app has no user accounts. Access to the app is access to every connected source.
+7. A server is reached with an SSH key only. Servers that accept only a password, and cloud storage without a sync app
+   (for example a SharePoint library not synced to the computer), are not read directly.
+8. OBIS layers count presence records (Section 6.7). They carry no sampling effort and are not abundance.
 
 ## 11. Verification performed
 
@@ -475,6 +540,14 @@ The copy was written with `scripts/make_template.sh` and checked on 2026-12-07:
 | Copernicus SST and mixed layer depth, 2024, from the form | Downloaded in the background in about 30 s; the app stayed usable; 24,936 cell-months placed; drawn on the map |
 | VIIRS chlorophyll through ERDDAP, 2024, every 10th day, from the form | Downloaded in the background in about 48 s; 12 months, 29,585 cell-months placed |
 | A background download whose process has died | Shown as *Error* with the end of its log, not left as *Downloading* |
+| Cloud folder (2026-12-08): a stand-in OneDrive folder listed with `seadata.cloud_folders`, browsed two folders down, whole folder connected | 175 of 200 rows placed; layer drawn on the map; private-data warning shown |
+| Server: an SFTP server on 127.0.0.1 with a key, a folder of two files (one name with a space) | Listed and fetched; 175 of 200 rows placed; a third file added on the server was picked up by *Check for new data now* (239 rows); a wrong key gave "Permission denied (publickey)" |
+| Share links | Dropbox, Google Drive, OneDrive and SharePoint links rewritten to their download form; other addresses unchanged |
+| Report saved to the stand-in cloud folder | Web page and Word document written to `Reports/`; downloads disabled while the report is empty |
+| *Remove* on a connected source | Connector file deleted after confirmation; layers removed |
+| OBIS (2026-12-08): *Eubalaena glacialis* and *Calanus finmarchicus*, 2015–2020, from the form | *Check OBIS* reported 1,243 and 456 records over the map area, equal to the API's own totals; downloaded in the background; 1,699 of 1,699 records placed; layers drawn on the map; an unknown name reported as not known to OBIS |
+| OBIS paging: *Calanus*, 2015–2020, 500 records a request | 2,123 records, 2,123 distinct ids, equal to the API's total |
+| *Match the years to the selected layer's data* | Years set to 2024–2026 (whale surveys), 2003–2023 (EcoMon), 2003–2025 (SST) on choosing each layer; left unchanged with the option off |
 
 ## 12. Planned work
 
@@ -492,3 +565,5 @@ The copy was written with `scripts/make_template.sh` and checked on 2026-12-07:
    https://github.com/chross22/datamatch
 5. Copernicus Marine Service. Copernicus Marine Toolbox: help center.
    https://help.marine.copernicus.eu/en/collections/9080063-copernicus-marine-toolbox
+6. OBIS (2026). Ocean Biodiversity Information System. Intergovernmental Oceanographic Commission of UNESCO.
+   https://obis.org. API: https://api.obis.org/v3

@@ -1,4 +1,4 @@
-// Guided tour of the Sea data explorer: a self-contained step-by-step overlay (no external library, works offline).
+// Guided tour of the Sea Data Explorer: a self-contained step-by-step overlay (no external library, works offline).
 //
 // Each step highlights one part of the page and explains it. `before` brings the part into view (switches the main
 // tab or the tab under the map, opens a sidebar section); `demo` is what the "Show me" button does, so a first-time
@@ -12,7 +12,7 @@
   const q = (sel) => document.querySelector(sel);
   function showNav(name) { const a = q(`#nav a[data-value="${name}"]`); if (a && !a.classList.contains("active")) bootstrap.Tab.getOrCreateInstance(a).show(); }
   function showStep(v) { showNav("Compare places & times"); const a = q(`#csteps a[data-value="${v}"]`); if (a && !a.classList.contains("active")) bootstrap.Tab.getOrCreateInstance(a).show(); }
-  function showTab(name) { showStep("charts"); const a = q(`#tabs a[data-value="${name}"]`); if (a && !a.classList.contains("active")) bootstrap.Tab.getOrCreateInstance(a).show(); }
+  function showTab(name) { showStep("answer"); const a = q(`#tabs a[data-value="${name}"]`); if (a && !a.classList.contains("active")) bootstrap.Tab.getOrCreateInstance(a).show(); }
   function openPanel(title) {
     const cur = q("#nav a.active"); if (cur && ["Data", "How to use"].includes(cur.getAttribute("data-value"))) showNav("Explore");
     const item = q(`.accordion-item[data-value="${title}"]`); if (!item) return;
@@ -34,7 +34,7 @@
   // Steps with `needs` are skipped when that part of the page is absent, as in a copy where every layer is connected.
   const SD = window.SEA_DATA || { region: "Gulf of Maine", builtin: true };
   const STEPS = [
-    { title: "Welcome to the Sea data explorer",
+    { title: "Welcome to the Sea Data Explorer",
       text: (SD.builtin ? "This app puts ocean conditions, whale surveys and plankton tows for the Gulf of Maine on one map, so you can "
                         : `This app puts the data sources connected to it for ${SD.region} on one map, so you can `) +
             "look at them and compare places and times without writing code. The tour takes about two minutes. Use " +
@@ -72,7 +72,7 @@
       demo: () => setCheck("show_sightings", true) },
     { target: () => q(".where-panel"), before: () => { setCheck("show_sightings", false); showStep("areas"); }, place: "right",
       title: "4. Compare: mark areas",
-      text: "Compare works in four steps, one tab each: Areas, Periods, Answer, Charts. Pick an area (<b>A B C D</b>) in the " +
+      text: "Compare works in three steps, one tab each: Areas, Periods, Compare. Pick an area (<b>A B C D</b>) in the " +
             "panel, then <b>drag a box</b> across the map; the squares it covers join that area. Click one square to add or remove it. " +
             "<b>Erase</b> removes squares and <b>Move map</b> lets you pan; the yellow line says what the next drag will do. " +
             "<b>📍 Named places</b> adds known places (several can be combined in one area), and <b>🔥 Find hotspots</b> marks the " +
@@ -89,16 +89,17 @@
     { target: () => q(".results-card"), before: () => showStep("periods"), place: "left",
       title: "6. Values in each area",
       text: "One line per area: its value, a bar on a shared scale, and the difference from area A. The last line is the " +
-            "comparison set in the Answer step (B minus A by default). An unmarked area's line starts marking it.",
+            "comparison set in step 3, Compare (B minus A by default). An unmarked area's line starts marking it.",
       demo: () => setRadio("mode", "mean") },
     { target: () => q(".answer-card"), before: () => showStep("answer"), place: "top",
-      title: "7. The answer",
+      title: "7. Compare",
       text: "Read the question as a sentence: <i>Compare</i> a layer <i>for</i> places <i>in</i> periods <i>against</i> one of them. " +
             "The layer need not be the one on the map: mark whale hotspots, then compare their sea temperature. Every place and " +
-            "period is set against the reference, in words, in a table, and in a chart." },
+            "period is set against the reference, season by season by default, in words and in a table, with a check of whether " +
+            "the difference holds year after year. The chart below draws it six ways." },
     { target: tabsCard, before: () => showTab("Over time"), place: "top",
       title: "Over time and through the seasons",
-      text: "Step 4, <b>Charts</b>: <b>Over time</b> plots each area month by month or year by year; tick <i>As anomaly</i> to see warm and cold " +
+      text: "Below the answer, the chart card: <b>This comparison</b> draws the answer; <b>Over time</b> plots each area month by month or season by season; tick <i>As anomaly</i> to see warm and cold " +
             "years. <b>Seasonal cycle</b> shows the average year in each area. <b>Relationship</b> plots one layer against " +
             "another, and <b>Area profiles</b> lists every layer for each area." },
     { target: tabsCard, before: () => showTab("Layers & areas"), place: "top",

@@ -1,4 +1,4 @@
-# Region settings for the Sea data explorer: the map grid, time axis, name and named places.
+# Region settings for the Sea Data Explorer: the map grid, time axis, name and named places.
 # Fields: docs/01-setup-and-data-sources.md, Section 4.
 name: Gulf of Maine
 bounds:

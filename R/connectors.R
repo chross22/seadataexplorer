@@ -1,7 +1,8 @@
 # Data-source connectors: any tabular point data (one row per record, with a position and a date) described by a short
 # YAML file in connectors/, fetched, placed on the app grid, and turned into map layers.
 #
-# A connector names where the data live (a file, a folder of files, a web address, or a datamatch download), which
+# A connector names where the data live (a file, a folder of files, a web address, a server, a datamatch download of
+# environmental fields, or an OBIS download of species records), which
 # columns hold latitude, longitude and date, optional row filters, and one or more layers. Each layer is a numerator and a denominator per
 # grid cell and month, like every other layer in the app:
 #
@@ -30,11 +31,18 @@
 # Nothing passes through the app's upload. Its records have the columns lon, lat, date and one column per variable,
 # so its spec needs no columns. It is fetched again only when the spec changes. docs/01-setup-and-data-sources.md,
 # Section 6.1.
+#
+# Data kept elsewhere: a cloud-synced folder (OneDrive, Google Drive, Dropbox, Box) or a mounted network share is an
+# ordinary folder on disk, so a file or folder source reads it and picks up files as they sync (cloud_folders() finds
+# them for the app's form). A share link to a single file (OneDrive, SharePoint, Dropbox, Google Drive) is a url source:
+# direct_url() turns it into its direct-download form. A server reached over SFTP is a server source (source.type:
+# server, host, path, optional port, key and pattern): files are listed and fetched with the system sftp command and
+# an SSH key, never a password, so nothing secret is stored in the spec. docs/01-setup-and-data-sources.md, Section 6.6.
 
 suppressMessages({ library(data.table); library(yaml) })
 
 CONNECTOR_STATS <- c("mean", "sum", "count", "ratio")
-SOURCE_TYPES <- c("file", "folder", "url", "datamatch")
+SOURCE_TYPES <- c("file", "folder", "url", "server", "datamatch", "obis")
 DATE_FORMATS <- c("%Y-%m-%d", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%m/%d/%Y", "%m/%d/%y", "%d-%b-%y", "%d-%b-%Y",
                   "%Y/%m/%d", "%d/%m/%Y", "%b %d %Y")
 
@@ -54,14 +62,21 @@ check_spec <- function(s) {
   src <- s$source
   if (is.null(src$type) || !src$type %in% SOURCE_TYPES) e <- c(e, paste("source.type must be one of", paste(SOURCE_TYPES, collapse = ", ")))
   else if (src$type %in% c("file", "folder") && is.null(src$path)) e <- c(e, "source.path is missing")
-  else if (src$type == "url" && !grepl("^https?://", src$url %||% "")) e <- c(e, "source.url must start with http:// or https://")
+  else if (src$type == "url" && !grepl("^(https?|ftps?)://", src$url %||% "")) e <- c(e, "source.url must start with https://, http://, ftp:// or ftps://")
+  else if (src$type == "server" && (!nzchar(src$host %||% "") || !nzchar(src$path %||% ""))) e <- c(e, "a server source needs source.host (user@host) and source.path")
   else if (src$type == "datamatch") {
     if (!length(src$vars)) e <- c(e, "source.vars is missing (datamatch names such as SST; datamatch::variable_dictionary())")
     if (!tolower(src$service %||% "copernicus") %in% c("copernicus", "erddap")) e <- c(e, "source.service must be copernicus or erddap")
     y <- suppressWarnings(as.integer(unlist(src$years)))
     if (!length(y) || anyNA(y) || length(y) > 2) e <- c(e, "source.years must be a year or [first, last]")
   }
-  if (!identical(src$type, "datamatch")) for (k in c("lat", "lon", if (!isTRUE(s$static)) "date")) if (is.null(s$columns[[k]])) e <- c(e, sprintf("columns.%s is missing", k))
+  else if (src$type == "obis") {
+    if (!length(unlist(src$taxa))) e <- c(e, "source.taxa is missing (scientific names, e.g. Calanus finmarchicus)")
+    y <- suppressWarnings(as.integer(unlist(src$years)))
+    if (length(y) && (anyNA(y) || length(y) > 2)) e <- c(e, "source.years must be a year or [first, last]")
+    if (!is.null(src$bbox) && length(unlist(src$bbox)) != 4) e <- c(e, "source.bbox must be [west, south, east, north]")
+  }
+  if (!src$type %in% c("datamatch", "obis")) for (k in c("lat", "lon", if (!isTRUE(s$static)) "date")) if (is.null(s$columns[[k]])) e <- c(e, sprintf("columns.%s is missing", k))
   if (!length(s$layers)) e <- c(e, "no layers")
   for (k in c("from", "to")) if (!is.null(s$dates[[k]]) && is.na(suppressWarnings(as.Date(as.character(s$dates[[k]]), "%Y-%m-%d"))))
     e <- c(e, sprintf("dates.%s must be a date, YYYY-MM-DD", k))
@@ -88,8 +103,13 @@ source_files <- function(s) {
 # source that gives neither is fetched again every `refresh_minutes` (default 60).
 source_fingerprint <- function(s) {
   if (s$source$type == "datamatch") return(paste("datamatch", jsonlite::toJSON(s$source, auto_unbox = TRUE)))   # fixed until the spec changes
+  if (s$source$type == "obis")   # the spec, and a stamp that changes every refresh_days: OBIS gains datasets over time
+    return(paste("obis", jsonlite::toJSON(s$source, auto_unbox = TRUE), floor(as.numeric(Sys.time()) / (86400 * (s$source$refresh_days %||% 30)))))
+  if (s$source$type == "server") {   # names, sizes and times of the remote files
+    l <- sftp_list(s$source); return(paste("server", s$source$host, paste(l$name, l$size, l$mtime, collapse = "|")))
+  }
   if (s$source$type == "url") {
-    h <- tryCatch(curl::curl_fetch_memory(s$source$url, handle = curl::new_handle(nobody = TRUE, timeout = 20)),
+    h <- tryCatch(curl::curl_fetch_memory(direct_url(s$source$url), handle = curl::new_handle(nobody = TRUE, timeout = 20)),
                   error = function(e) NULL)
     hd <- if (is.null(h)) "" else paste(grep("^(etag|last-modified):", strsplit(rawToChar(h$headers), "\r\n")[[1]],
                                             ignore.case = TRUE, value = TRUE), collapse = "|")
@@ -105,11 +125,17 @@ source_fingerprint <- function(s) {
 read_records <- function(s, grid = NULL) {
   src <- s$source
   if (src$type == "datamatch") return(fetch_datamatch(src, grid))
+  if (src$type == "obis") return(fetch_obis(src, grid))
   rd <- function(x) fread(x, showProgress = FALSE, sep = src$delimiter %||% "auto", na.strings = c("", "NA", "NaN"))
   if (src$type == "url") {
     tmp <- tempfile(fileext = ".csv"); on.exit(unlink(tmp))
-    curl::curl_download(src$url, tmp, handle = curl::new_handle(timeout = 120))
+    curl::curl_download(direct_url(src$url), tmp, handle = curl::new_handle(timeout = 120))
     return(rd(tmp))
+  }
+  if (src$type == "server") {
+    f <- sftp_get(src)
+    if (!length(f)) stop("no matching files on ", src$host, " at ", src$path)
+    return(rbindlist(lapply(f, rd), fill = TRUE))
   }
   f <- source_files(s)
   if (!length(f)) stop("no input files found at ", src$path)
@@ -187,6 +213,68 @@ fetch_erddap <- function(src, grid, chunk = 5L) {
   out
 }
 
+# ---- OBIS --------------------------------------------------------------------------------------------------------------
+# Species occurrence records from OBIS, the Ocean Biodiversity Information System (obis.org; api.obis.org/v3, no
+# account). A source names one or more taxa (scientific names; a genus or family includes everything under it), the
+# years, and optionally a bounding box (default: the map area). Records come in pages of `page` (at most 10,000), sorted
+# by record id, and are fetched again every refresh_days (default 30) as new datasets are published. Absence records
+# and records OBIS's quality checks dropped are left out. Each record keeps its position, date (the middle of its
+# event date) and name, a 1 in the column of each requested taxon it belongs to (obis_<taxon>), and the individual count
+# where the dataset gives one. OBIS records are presence records from many surveys: their number in a square shows
+# where sampling and reporting happened as much as where the animal is. docs/01-setup-and-data-sources.md, Section 6.7.
+OBIS_API <- "https://api.obis.org/v3"
+
+obis_get <- function(path, query = list(), timeout = 120) {
+  q <- paste(names(query), vapply(query, function(v) curl::curl_escape(as.character(v)), ""), sep = "=", collapse = "&")
+  u <- paste0(OBIS_API, "/", path, if (nzchar(q)) paste0("?", q))
+  r <- curl::curl_fetch_memory(u, handle = curl::new_handle(timeout = timeout, useragent = "SeaDataExplorer"))
+  if (r$status_code != 200) stop(sprintf("OBIS answered %d for %s", r$status_code, path))
+  jsonlite::fromJSON(rawToChar(r$content), simplifyVector = TRUE)
+}
+obis_slug <- function(x) gsub("^_|_$", "", gsub("[^a-z0-9]+", "_", tolower(x)))
+obis_box <- function(src, grid) {
+  b <- unlist(src$bbox)   # [west, south, east, north]
+  if (length(b) != 4) { if (is.null(grid)) stop("an OBIS source needs source.bbox or the app grid"); b <- c(grid$xmin, grid$ymin, grid$xmax, grid$ymax) }
+  sprintf("POLYGON((%s %s,%s %s,%s %s,%s %s,%s %s))", b[1], b[2], b[3], b[2], b[3], b[4], b[1], b[4], b[1], b[2])
+}
+obis_query <- function(src, grid, taxon) {
+  y <- as.integer(unlist(src$years))
+  c(list(scientificname = taxon, geometry = obis_box(src, grid)),
+    if (length(y)) list(startdate = sprintf("%d-01-01", min(y)), enddate = sprintf("%d-12-31", max(y))))
+}
+# How many records OBIS holds for each taxon over the area and years, and the name OBIS knows it by (NA: not found).
+obis_check <- function(src, grid) {
+  rbindlist(lapply(unlist(src$taxa), function(t) {
+    tx <- tryCatch(obis_get(paste0("taxon/", curl::curl_escape(t)), timeout = 30)$results, error = function(e) NULL)
+    n <- if (length(tx) && NROW(tx)) tryCatch(obis_get("occurrence", c(obis_query(src, grid, t), size = 0), timeout = 60)$total, error = function(e) NA) else 0
+    data.table(taxon = t, found = length(tx) > 0 && NROW(tx) > 0, rank = if (length(tx) && NROW(tx)) tx$taxonRank[1] else NA_character_, records = n)
+  }))
+}
+fetch_obis <- function(src, grid, page = 10000L) {
+  taxa <- unlist(src$taxa); flds <- "id,decimalLongitude,decimalLatitude,date_mid,eventDate,individualCount,scientificName"
+  out <- list()
+  for (t in taxa) {
+    after <- NULL; got <- 0
+    repeat {
+      r <- obis_get("occurrence", c(obis_query(src, grid, t), list(size = page, fields = flds), if (!is.null(after)) list(after = after)))
+      x <- as.data.table(r$results); if (!nrow(x)) break
+      got <- got + nrow(x); after <- x$id[nrow(x)]
+      for (k in setdiff(c("date_mid", "eventDate", "individualCount", "scientificName"), names(x))) x[[k]] <- NA
+      date <- as.Date(as.POSIXct(as.numeric(x$date_mid) / 1000, origin = "1970-01-01", tz = "UTC"))
+      miss <- is.na(date); date[miss] <- suppressWarnings(as.Date(substr(as.character(x$eventDate[miss]), 1, 10)))
+      out[[length(out) + 1]] <- data.table(id = x$id, lon = as.numeric(x$decimalLongitude), lat = as.numeric(x$decimalLatitude), date = date,
+        name = as.character(x$scientificName), individuals = suppressWarnings(as.numeric(x$individualCount)), taxon = t)
+      message(format(Sys.time(), "%H:%M:%S"), "  OBIS ", t, ": ", format(got, big.mark = ","), " of ", format(r$total, big.mark = ","), " records")
+      if (nrow(x) < page) break
+    }
+  }
+  if (!length(out)) stop("OBIS has no records of ", paste(taxa, collapse = ", "), " in this area and these years")
+  d <- rbindlist(out)
+  # A record under two requested taxa (a species and its genus) is kept once, with a 1 in each taxon's column.
+  for (t in taxa) { k <- paste0("obis_", obis_slug(t)); ids <- d$id[d$taxon == t]; d[, (k) := as.numeric(id %in% ids)] }
+  unique(d[, !"taxon"], by = "id")
+}
+
 parse_dates <- function(x, fmt = NULL) {
   if (inherits(x, "Date")) return(x)
   if (inherits(x, "POSIXt")) return(as.Date(x))
@@ -229,7 +317,7 @@ build_source <- function(spec_path, grid, months, out_dir, fingerprint = NULL) {
       if (!k %in% names(d)) stop("filter column not found: ", k)
       d <- d[as.character(d[[k]]) %in% as.character(unlist(s$filter[[k]]))]
     }
-    cl <- if (identical(s$source$type, "datamatch")) list(lat = "lat", lon = "lon", date = "date") else s$columns
+    cl <- if (s$source$type %in% c("datamatch", "obis")) list(lat = "lat", lon = "lon", date = "date") else s$columns
     static <- isTRUE(s$static)
     for (k in c(cl$lat, cl$lon, if (!static) cl$date)) if (!k %in% names(d)) stop("column not found: ", k)
     date <- if (static) rep(as.Date(NA), nrow(d)) else parse_dates(d[[cl$date]], cl$date_format)
@@ -244,6 +332,8 @@ build_source <- function(spec_path, grid, months, out_dir, fingerprint = NULL) {
       den <- switch(L$stat, mean = rep(1, nrow(d)), ratio = col_sum(d, L$per), rep(0, nrow(d)))
       ok <- keep & !is.na(num) & !is.na(den)
       t <- data.table(cell = cell[ok], month = month[ok], num = num[ok], den = den[ok])[, .(num = sum(num), den = sum(den)), by = .(cell, month)]
+      # OBIS: a square-month with records of other names only is left empty for this name, not shown as 0 (presence records).
+      if (identical(s$source$type, "obis")) t <- t[num > 0]
       list(meta = L, table = t)
     })
     names(layers) <- vapply(s$layers, `[[`, "", "id")
@@ -254,7 +344,7 @@ build_source <- function(spec_path, grid, months, out_dir, fingerprint = NULL) {
     p <- prev %||% list(id = s$id, spec = s, layers = list())
     p$spec <- s; p$status <- "error"; p$message <- conditionMessage(e); p$built <- Sys.time()
     if (identical(s$source$type, "datamatch"))   # most datamatch failures are setup: account, login, or the Toolbox not found
-      p$message <- paste(p$message, "If this is about the Copernicus login or the copernicusmarine program, see Data tab, Add a data source,",
+      p$message <- paste(p$message, "If this is about the Copernicus login or the copernicusmarine program, see Data tab \u2192 Add a data source \u2192",
                          "How to set up Copernicus access (setup guide, Section 6.1.2).")
     p$fingerprint <- fingerprint %||% "error"   # retried on the next change or refresh
     p
@@ -282,7 +372,8 @@ build_in_background <- function(spec_path, grid, months, out_dir, fingerprint, r
   pid <- sys::exec_background(file.path(R.home("bin"), "Rscript"), c("-e", code), std_out = log, std_err = log)
   p <- prev %||% list(id = s$id, spec = s, layers = list())
   p$spec <- s; p$status <- "fetching"; p$fingerprint <- fingerprint; p$built <- Sys.time(); p$pid <- pid; p$log <- log
-  p$message <- sprintf("Downloading with datamatch (started %s). Layers appear when it finishes; large requests take a while.", format(Sys.time(), "%H:%M"))
+  p$message <- sprintf("Downloading %s (started %s). Layers appear when it finishes; large requests take a while.",
+                       if (identical(s$source$type, "obis")) "from OBIS" else "with datamatch", format(Sys.time(), "%H:%M"))
   tmp <- paste0(out, ".tmp"); saveRDS(p, tmp); file.rename(tmp, out)
   invisible(p)
 }
@@ -295,8 +386,8 @@ mark_failed <- function(b, out) {
   tail_log <- if (!is.null(b$log) && file.exists(b$log)) paste(utils::tail(readLines(b$log, warn = FALSE), 3), collapse = " ") else ""
   b$status <- "error"; b$fingerprint <- "error"; b$built <- Sys.time()
   b$message <- paste("The download stopped before finishing.", tail_log,
-                     "If this is about the Copernicus login or the copernicusmarine program, see Data tab, Add a data source,",
-                     "How to set up Copernicus access (setup guide, Section 6.1.2).")
+                     if (!identical(b$spec$source$type, "obis")) paste("If this is about the Copernicus login or the copernicusmarine program, see Data tab \u2192 Add a data source \u2192",
+                     "How to set up Copernicus access (setup guide, Section 6.1.2)."))
   tmp <- paste0(out, ".tmp"); saveRDS(b, tmp); file.rename(tmp, out)
   b
 }
@@ -322,7 +413,7 @@ refresh_sources <- function(conn_dir, grid, months, out_dir, force = FALSE, back
       return(data.table(id = s$id, action = "error", message = prev$message))
     }
     if (!force && !spec_changed && identical(fp, prev$fingerprint)) return(data.table(id = s$id, action = "unchanged", message = prev$message))
-    if (background && identical(s$source$type, "datamatch")) {
+    if (background && s$source$type %in% c("datamatch", "obis")) {
       r <- build_in_background(p, grid, months, out_dir, fp, root)
       return(data.table(id = s$id, action = "fetching", message = r$message))
     }
@@ -338,6 +429,84 @@ write_spec <- function(s, conn_dir) {
   path <- file.path(conn_dir, paste0(s$id, ".yml"))
   yaml::write_yaml(s, path)
   path
+}
+
+# ---- Cloud folders, share links and servers -----------------------------------------------------------------------
+# Folders on this computer that a sync app or a network share keeps in step with somewhere else, named for the form:
+# OneDrive, Google Drive, Dropbox and Box (macOS ~/Library/CloudStorage, the home folder, Windows' OneDrive variables)
+# and mounted network shares (smb, afp, nfs, WebDAV) under /Volumes. Disk images and the startup disk are left out.
+# Other folders can be listed with options(seadata.cloud_folders = c("Lab share" = "/mnt/lab")).
+cloud_folders <- function() {
+  home <- path.expand("~")
+  cs <- list.dirs(file.path(home, "Library", "CloudStorage"), recursive = FALSE)
+  nice <- function(b) { k <- sub("-.*", "", b); rest <- if (grepl("-", b)) sub("^[^-]*-", "", b) else ""
+    k <- c(OneDrive = "OneDrive", GoogleDrive = "Google Drive", Dropbox = "Dropbox", Box = "Box")[k] %|NA|% k
+    if (nzchar(rest) && rest != "Box") sprintf("%s (%s)", k, rest) else unname(k) }
+  out <- setNames(cs, vapply(basename(cs), nice, ""))
+  for (d in c(Sys.glob(file.path(home, "OneDrive*")), file.path(home, c("Dropbox", "Google Drive", "Box")),
+              Sys.getenv(c("OneDriveCommercial", "OneDriveConsumer", "OneDrive"))))
+    if (nzchar(d) && dir.exists(d) && !normalizePath(d) %in% normalizePath(out)) out[basename(d)] <- d
+  net <- tryCatch(system2("mount", stdout = TRUE, stderr = FALSE), error = function(e) character(), warning = function(w) character())
+  net <- sub("^.* on (/Volumes/.*) \\((smbfs|afpfs|nfs|webdav)[,)].*$", "\\1", grep(" on /Volumes/.* \\((smbfs|afpfs|nfs|webdav)[,)]", net, value = TRUE))
+  for (d in net) out[paste("Network drive:", basename(d))] <- d
+  out <- c(out, getOption("seadata.cloud_folders"))   # more folders, named, e.g. a Linux mount (in .Rprofile)
+  out[dir.exists(out)]
+}
+`%|NA|%` <- function(a, b) { if (!length(a)) return(b); a <- unname(a); ifelse(is.na(a), b, a) }
+
+# The direct-download address of a share link: Dropbox ?dl=1, Google Drive's uc?export=download, and OneDrive or
+# SharePoint download=1. Other addresses are returned unchanged. A link restricted to people in an organization
+# still needs a sign-in, which a download cannot give; such a file is better read from the synced folder.
+direct_url <- function(u) {
+  u <- trimws(u)
+  if (grepl("dropbox\\.com/", u)) return(if (grepl("[?&]dl=0", u)) sub("([?&])dl=0", "\\1dl=1", u) else if (grepl("[?&]dl=1", u)) u else paste0(u, if (grepl("\\?", u)) "&" else "?", "dl=1"))
+  id <- regmatches(u, regexec("drive\\.google\\.com/(?:file/d/|open\\?id=)([A-Za-z0-9_-]+)", u, perl = TRUE))[[1]]
+  if (length(id) == 2) return(paste0("https://drive.google.com/uc?export=download&id=", id[2]))
+  if (grepl("1drv\\.ms/|onedrive\\.live\\.com/|sharepoint\\.com/", u) && !grepl("[?&]download=1", u))
+    return(paste0(u, if (grepl("\\?", u)) "&" else "?", "download=1"))
+  u
+}
+
+# SFTP with the system sftp command. BatchMode refuses a password prompt, so a server is reached with an SSH key only
+# (the user's own keys in ~/.ssh, or source.key). A host is trusted on first contact (StrictHostKeyChecking=accept-new,
+# recorded in ~/.ssh/known_hosts); a host whose key later changes is refused. Option seadata.ssh_options adds ssh
+# options. Returns the command's output lines; stops with the server's message on failure.
+sftp_run <- function(src, cmds) {
+  b <- tempfile(fileext = ".sftp"); on.exit(unlink(b)); writeLines(cmds, b)
+  args <- c("-b", b, "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", "-o", "StrictHostKeyChecking=accept-new",
+            as.vector(rbind("-o", getOption("seadata.ssh_options", character()))), if (!is.null(src$port)) c("-P", src$port),
+            if (nzchar(src$key %||% "")) c("-i", path.expand(src$key)), src$host)
+  r <- sys::exec_internal("sftp", args, error = FALSE)
+  out <- strsplit(rawToChar(r$stdout), "\n")[[1]]
+  if (r$status != 0) { err <- trimws(rawToChar(r$stderr)); stop("sftp to ", src$host, " failed: ", if (nzchar(err)) err else paste(tail(out, 2), collapse = " ")) }
+  out
+}
+sq <- function(p) paste0('"', gsub('"', '\\\\"', p), '"')   # a path quoted for an sftp batch file
+# The files a server source reads: its path when that is a file, else the files in that folder matching the pattern.
+# A table of name (full remote path), size and mtime.
+sftp_list <- function(src) {
+  out <- sftp_run(src, paste("ls -ln", sq(src$path)))
+  l <- grep("^[-dl][rwxsStT-]{9}", out, value = TRUE)
+  f <- strsplit(trimws(l), "\\s+")
+  d <- data.table(dir = substr(l, 1, 1) == "d", size = vapply(f, `[`, "", 5), mtime = vapply(f, function(x) paste(x[6:8], collapse = " "), ""),
+                  name = vapply(f, function(x) paste(x[-(1:8)], collapse = " "), ""))
+  d <- d[dir == FALSE]
+  if (nrow(d) == 1 && (d$name == src$path || basename(d$name) == basename(src$path))) { d$name <- src$path; return(d) }   # a file
+  d[, name := ifelse(startsWith(name, "/"), name, file.path(sub("/$", "", src$path), basename(name)))]
+  d[grepl(src$pattern %||% "\\.(csv|tsv|txt)$", basename(name), ignore.case = TRUE)][order(name)]
+}
+# Fetch a server source's files into a temporary folder; returns the local paths (first n only, if given).
+sftp_get <- function(src, n = Inf) {
+  l <- sftp_list(src); if (!nrow(l)) return(character())
+  l <- head(l, n); dir <- tempfile("sftp"); dir.create(dir)
+  loc <- file.path(dir, make.unique(basename(l$name), sep = "_"))
+  sftp_run(src, paste("get", sq(l$name), sq(loc)))
+  loc[file.exists(loc)]
+}
+# Copy local files to a folder on a server (for saving a report there).
+sftp_put <- function(src, files, remote_dir) {
+  sftp_run(src, c(paste("-mkdir", sq(remote_dir)), paste("put", sq(files), sq(file.path(sub("/$", "", remote_dir), basename(files))))))
+  invisible(TRUE)
 }
 
 `%||%` <- function(a, b) if (is.null(a)) b else a
