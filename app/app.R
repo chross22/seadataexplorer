@@ -25,7 +25,7 @@ suppressPackageStartupMessages({ library(shiny); library(data.table) })
 # The three built-in sources are optional. Each is loaded when its build script has been run; a copy of the app with
 # none of them (every layer a connected source) takes its grid and time axis from config/region.yml (R/region.R).
 # HAS_ENV, HAS_DMR and HAS_ECO say which are present; the panels, tabs and tour steps of an absent source are left out.
-ROOT <- if (file.exists("app.R")) ".." else "."
+ROOT <- if (file.exists("R/region.R")) "." else ".."   # the project folder, whether started from it or from app/
 data_dir <- file.path(ROOT, "app", "data")
 source(file.path(ROOT, "R", "connectors.R"))
 source(file.path(ROOT, "R", "region.R"))

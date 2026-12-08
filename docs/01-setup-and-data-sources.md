@@ -29,6 +29,7 @@ folder is empty.
 
 | Path | Contents |
 |---|---|
+| `app.R` | Launcher: starts the app from the top folder |
 | `app/app.R`, `app/www/` | The app, its scripts, styles and icons |
 | `app/data/` | Empty. Built layers are written here (`app/data/sources/`) |
 | `R/connectors.R` | Reads a connector's data, places each record on the grid, builds its layers |
@@ -51,10 +52,11 @@ install.packages(c("shiny", "bslib", "data.table", "leaflet", "plotly", "DT", "o
 `terra` is needed only by `scripts/grid_to_csv.R`. The app is started from the copy's top folder:
 
 ```
-Rscript -e 'shiny::runApp("app")'
+Rscript -e 'shiny::runApp()'
 ```
 
-or, in RStudio, by opening `app/app.R` and pressing *Run App*. With no source connected, the Explore and Compare tabs
+or, in RStudio, by opening `app.R` in the top folder (or `app/app.R`) and pressing *Run App*. The top-level `app.R` is a
+launcher for `app/`; `shiny::runApp("app")` starts the same app. With no source connected, the Explore and Compare tabs
 show the message *No data connected yet* and a button to the Data tab. The map, time window and tour work from the
 start; layers appear as sources are connected.
 
