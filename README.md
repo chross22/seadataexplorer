@@ -1,4 +1,4 @@
-# Sea data explorer
+# Sea Data Explorer
 
 *C. H. Ross. 2026-12-07. Private: not for publication or distribution.*
 
