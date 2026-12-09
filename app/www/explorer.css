@@ -234,3 +234,10 @@ body.no-sidebar .bslib-sidebar-layout {--_sidebar-width: 0px !important; grid-te
   display: flex; align-items: center; justify-content: center; background: rgba(29,27,46,0.35); color: #fff; font-weight: 600;
   font-size: 1rem; pointer-events: none; opacity: 0; transition: opacity 0.25s;}
 .leaflet-container.wheel-hint::after {opacity: 1;}
+
+/* Uploaded places (app.R, "Uploading places"): one group of chips per set, and the preview table in the upload dialog. */
+.place-set {margin-top: 0.5rem; padding-top: 0.4rem; border-top: 1px dashed #d9d7e6;}
+.place-set-head {font-size: 0.8rem; margin-bottom: 0.25rem;}
+.place-chip:disabled {opacity: 0.45; cursor: not-allowed;}
+.pl-preview {max-height: 260px; overflow: auto;}
+.pl-preview .num {text-align: right;}

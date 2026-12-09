@@ -88,8 +88,9 @@
     if (!c || !map || !cfg) return;
     const [x1, x2, y1, y2] = c.dataset.bbox.split(",").map(Number);
     if (placePreview) placePreview.remove();
-    placePreview = L.rectangle([[y1, x1], [y2, x2]], { color: cfg.col, weight: 3, dashArray: "6 4", fillColor: cfg.col,
-                                                       fillOpacity: 0.12, interactive: false }).addTo(map);
+    const style = { color: cfg.col, weight: 3, dashArray: "6 4", fillColor: cfg.col, fillOpacity: 0.12, interactive: false };
+    // An uploaded place carries its outline (rings of [lat, lon]); a place from config/region.yml is a box.
+    placePreview = (c.dataset.outline ? L.polygon(JSON.parse(c.dataset.outline), style) : L.rectangle([[y1, x1], [y2, x2]], style)).addTo(map);
   });
   document.addEventListener("mouseout", (e) => {
     const c = e.target.closest(".place-chip[data-bbox]");

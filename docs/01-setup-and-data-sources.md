@@ -32,9 +32,10 @@ folder is empty.
 | `app.R` | Launcher: starts the app from the top folder |
 | `.Rprofile` | Opens the app in the web browser when started from a terminal (Section 3) |
 | `app/app.R`, `app/www/` | The app, its scripts, styles and icons |
-| `app/data/` | Empty. Built layers are written here (`app/data/sources/`) |
+| `app/data/` | Empty. Built layers are written here (`app/data/sources/`), uploaded places in `app/data/places/` |
 | `R/connectors.R` | Reads a connector's data, places each record on the grid, builds its layers |
 | `R/region.R` | Reads `config/region.yml` |
+| `R/places.R` | Reads uploaded places (shapefiles, GeoJSON, KML, coordinate tables) and puts them on the grid (Section 4.1) |
 | `config/region.yml` | Region name, bounds, cell size, time axis and named places (Section 4) |
 | `connectors/` | One `.yml` connector per source (Section 5) |
 | `scripts/refresh_sources.R` | Rebuilds sources outside the app (Section 7) |
@@ -97,6 +98,38 @@ Rules for choosing the settings:
 
 The app has no land mask of its own. Every cell counts as ocean, and cells with no data are drawn transparent over the
 base map.
+
+### 4.1 Uploaded places
+
+Places with real boundaries, such as lobster management zones, closed areas or lease areas, are added from a file in
+the app: Compare places & times → 1 Areas → 📍 Named places → *＋ Add places from a file*. Each polygon becomes a named
+place made of the grid squares whose centers fall inside it. A polygon too small to hold any square's center takes the
+squares it overlaps. Features with the same name are merged into one place. Places are then used like the places in
+`config/region.yml`: one click adds a place to the area being marked, several can be combined in one area, and each
+place is offered by name in the Compare question and the chart place lists, grouped under its set's name.
+
+| Format | What to upload | How places are named |
+|---|---|---|
+| Shapefile | The `.shp`, `.shx`, `.dbf` and `.prj` files together, or one `.zip` holding them | A column chosen in the dialog (a name-like column is suggested) |
+| GeoJSON, KML, KMZ, GeoPackage | One file | As for shapefiles |
+| CSV of corners | Columns `name`, `lon`, `lat`: one row per corner, in drawing order; an optional `part` column splits a place into several polygons | The `name` column (or `zone`, `area`, `label`, `id`) |
+| CSV of boxes | Columns `name`, `west`, `east`, `south`, `north` (or `lon_min`, `lon_max`, `lat_min`, `lat_max`): one rectangle per row | As above |
+| CSV of WKT | Columns `name` and `wkt` holding `POLYGON` or `MULTIPOLYGON` text | As above |
+
+Shapes in any coordinate system with a `.prj` (or a CRS in the file) are reprojected to longitude and latitude
+(WGS84). A shapefile without a `.prj` is read as longitude and latitude, with a warning. Tables are read as decimal
+degrees, WGS84, west of Greenwich negative. Shapes are read with the sf package (Reference 9); point-in-polygon tests
+are planar in longitude and latitude, which at this scale moves a boundary by well under one square.
+
+Before a set is kept, the dialog lists each place with its number of squares and its area in km². A place outside the
+map's squares is kept but cannot be marked. *Add these places* saves the set as `app/data/places/<id>.rds`, which holds
+each place's squares and a simplified outline, not the uploaded file. Saved sets are offered to everyone using the app
+and, like all of `app/data/`, are not committed to git. While a set exists, its outlines and names are drawn on the
+Areas map (the checkbox *Show outlines of uploaded places* turns them off). *Remove* next to a set's name deletes its
+saved copy after confirmation; areas already marked with its places keep their squares.
+
+Squares are fixed by the grid. After the region's grid is changed (Section 4, rule 4), each set is uploaded again, since
+its saved squares belong to the old grid.
 
 ## 5. How a connector works
 
@@ -588,6 +621,8 @@ Local edits to `app/app.R` can conflict with updates.
 7. A server is reached with an SSH key only. Servers that accept only a password, and cloud storage without a sync app
    (for example a SharePoint library not synced to the computer), are not read directly.
 8. OBIS layers count presence records (Section 6.7). They carry no sampling effort and are not abundance.
+9. An uploaded place is a set of whole squares (Section 4.1). Its edge follows the grid, not the polygon's line, so a
+   narrow zone, or the part of a zone along its boundary, is resolved only to one square (about 8 km at 1/12°).
 
 ## 11. Verification performed
 
@@ -620,6 +655,10 @@ The copy was written with `scripts/make_template.sh` and checked on 2026-12-07:
 | Survey with narwcr cleaning, from the form, four whale species | Built in the background; 87,090 km on effort, 465 sightings; reading only narwcr's 45 columns gave the same result as reading all 150 |
 | Removing the last added source | No error; the refresh check returns an empty table |
 | Survey with narwcr cleaning limited to 1 June to 31 August 2024 | 3,647 km on effort, 62 sightings; 3.5 s and 1.6 GB, against 22 s and 3.6 GB for the whole file |
+| Uploaded places (2026-12-09): a test shapefile of seven zones in UTM zone 19N (EPSG:26919), uploaded as a `.zip` and as its four files | Reprojected and read in 0.3 s; 47 to 198 squares per zone; zones added to area A one by one and combined; outlines and names drawn on the Areas map; two zones compared in the Compare question (10.4 and 10.3 °C) |
+| Uploaded places from CSV: corners (two polygons), boxes (one smaller than a square), WKT | 9 and 5 squares; 18 squares and 1 (the square it overlaps); 12 squares |
+| A `.shp` uploaded without its `.dbf` | Refused with a message naming the missing files |
+| *Remove* on an uploaded set | Saved copy deleted after confirmation; the set left the place lists; an area holding two of its places kept its squares |
 | *Match the years to the selected layer's data* | Years set to 2024–2026 (whale surveys), 2003–2023 (EcoMon), 2003–2025 (SST) on choosing each layer; left unchanged with the option off |
 
 ## 12. Planned work
@@ -644,3 +683,5 @@ The copy was written with `scripts/make_template.sh` and checked on 2026-12-07:
    Version 8. NARWC Reference Document 2023-01.
 8. Ross, C. H. narwcr: Read and Standardise North Atlantic Right Whale Consortium Survey Data. R package, version
    0.1.0. https://github.com/chross22/narwcr
+9. Pebesma, E. (2018). Simple Features for R: Standardized Support for Spatial Vector Data. The R Journal 10(1):439–446.
+   https://doi.org/10.32614/RJ-2018-009

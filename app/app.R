@@ -29,6 +29,7 @@ ROOT <- if (file.exists("R/region.R")) "." else ".."   # the project folder, whe
 data_dir <- file.path(ROOT, "app", "data")
 source(file.path(ROOT, "R", "connectors.R"))
 source(file.path(ROOT, "R", "region.R"))
+source(file.path(ROOT, "R", "places.R"))
 read_opt <- function(f) { p <- file.path(data_dir, f); if (file.exists(p)) readRDS(p) }
 env <- read_opt("env.rds"); med <- read_opt("medmr.rds"); eco <- read_opt("ecomon.rds")
 HAS_ENV <- !is.null(env); HAS_DMR <- !is.null(med); HAS_ECO <- !is.null(eco)
@@ -212,9 +213,20 @@ PLACES <- REGION$places %||% list()
 PLACE_CH <- if (length(PLACES)) setNames(paste0("P:", names(PLACES)), names(PLACES)) else character()
 PLACE_COL <- setNames(rep_len(c("#8C6D31", "#7B4173", "#3182BD", "#E6550D", "#31A354", "#843C39", "#5254A3", "#BD9E39", "#AD494A", "#637939"),
                               length(PLACES)), names(PLACES))
+# Uploaded places (R/places.R): sets of polygons such as lobster zones, saved in app/data/places/ and shared by every
+# session. UPL$places holds each place by key ("u.<set>.<n>"); a session reloads it when a set is added or removed.
+UPL <- new.env()
+upl_load <- function() { s <- load_place_sets(data_dir); UPL$sets <- s
+  UPL$places <- setNames(unlist(lapply(s, function(z) lapply(z$places, function(p) c(p, set = z$name, set_id = z$id))), recursive = FALSE),
+                         unlist(lapply(s, function(z) vapply(z$places, `[[`, "", "key")))) %||% list(); invisible(s) }
+upl_load()
+UPL_PAL <- c("#1B7837", "#762A83", "#B35806", "#01665E", "#8E0152", "#2D004B", "#7F3B08", "#053061")
+place_label <- function(key) if (startsWith(key, "u.")) UPL$places[[key]]$label %||% key else if (key == "dmr") "DMR survey area" else if (key == "eco") "EcoMon tows" else key
+place_col <- function(key) if (startsWith(key, "u.")) UPL_PAL[(match(key, names(UPL$places)) - 1) %% length(UPL_PAL) + 1] else PLACE_COL[[key]] %||% "#555555"
 place_cells <- function(name) {
   if (name == "dmr") return(sort(intersect(unique(med$effort$cell), which(OCEAN))))
   if (name == "eco") return(sort(intersect(unique(eco$tows$cell), which(OCEAN))))
+  if (startsWith(name, "u.")) return(intersect(UPL$places[[name]]$cells %||% integer(), which(OCEAN)))
   b <- PLACES[[name]]; which(OCEAN & env$lon >= b[1] & env$lon <= b[2] & env$lat >= b[3] & env$lat <= b[4])
 }
 
@@ -789,7 +801,7 @@ help_tab <- div(class = "container-lg py-3", style = "max-width: 900px",
       div(class = "flex-grow-1", tags$b("New to the explorer?"), br(),
           span(class = "text-muted small", "A two-minute guided tour points at each part of the screen and can do each step for you.")),
       tags$button(type = "button", class = "btn btn-primary tour-start", "▶ Take the tour")),
-  bslib::card(bslib::card_header("What this is"),
+  bslib::card(bslib::card_header("What is Sea Data Explorer?"),
     if (HAS_ENV || HAS_DMR || HAS_ECO)
       p("A map of the Gulf of Maine with several kinds of data on one grid of squares: environmental fields from",
         "Copernicus (temperature, salinity, chlorophyll, currents, wind, depth), Maine DMR marine mammal surveys, NOAA",
@@ -819,7 +831,8 @@ help_tab <- div(class = "container-lg py-3", style = "max-width: 900px",
               "map: the squares it covers join that area. Click a single square to add or remove it. ", tags$em("Erase"),
               " removes squares from any area; ", tags$em("Move map"), " pans the map; ", tags$em("Reset"), " clears every area ",
               "(with Undo). ", tags$em("📍 Named places"), " marks known places in one click (several can be combined in one ",
-              "area). ", tags$em("🔥 Find hotspots"), " marks the squares with the highest values of a layer in period 1, such ",
+              "area); ", tags$em("＋ Add places from a file"), " there adds your own, such as lobster management zones, from a shapefile, ",
+              "GeoJSON, KML or a CSV of coordinates. ", tags$em("🔥 Find hotspots"), " marks the squares with the highest values of a layer in period 1, such ",
               "as large-whale sightings per 100 km, as areas A, B, ...; hotspots never touch each other."),
       tags$li(tags$b("Choose periods"), " (Compare places & times → 2 Periods). Period 1 is the sidebar's time window, which matches the years of the selected layer's data unless ",
               tags$em("Match the years to the selected layer's data"), " is unticked; period 2 is a second span ",
@@ -975,10 +988,9 @@ ui <- bslib::page_navbar(
      .src-tbl td {vertical-align: top; font-size: 0.85rem; padding: 0.35rem 0.5rem;} .src-tbl th {font-size: 0.8rem;}
      .card-header .shiny-text-output {font-weight: 500;}
      .accordion-button {padding: 0.6rem 0.9rem;}"))),
-  # Tabs in the order of the work: the data in hand, then the map, the comparison, the report, and the help. The app
-  # opens on Explore (selected = below).
-  bslib::nav_panel("Data", data_tab),
+  # Tabs: the map first, then the data behind it, the comparison, the report, and the help. The app opens on Explore.
   bslib::nav_panel("Explore", explore),
+  bslib::nav_panel("Data", data_tab),
   bslib::nav_panel("Compare places & times", compare),
   bslib::nav_panel(span(.noWS = "inside", "Report", span(id = "rep_n", class = "shiny-text-output rep-count", .noWS = "outside")),
                    report_tab, value = "Report"),   # the count is its own badge: empty and space-free with no items
@@ -1395,12 +1407,20 @@ server <- function(input, output, session) {
   observeEvent(area_k(), updateTextInput(session, "area_name", value = area_names[[area_k()]]))
   observeEvent(input$area_name, area_names[[isolate(area_k())]] <- trimws(input$area_name), ignoreInit = TRUE)
   # Named places: one click marks the area being marked with that place (replacing what it held).
-  PLACE_KEYS <- c(setNames(names(PLACES), names(PLACES)), if (HAS_DMR) c("DMR survey area" = "dmr"), if (HAS_ECO) c("EcoMon tows" = "eco"))
+  BASE_KEYS <- c(setNames(names(PLACES), names(PLACES)), if (HAS_DMR) c("DMR survey area" = "dmr"), if (HAS_ECO) c("EcoMon tows" = "eco"))
+  place_sets <- reactiveVal(UPL$sets)   # uploaded sets; set again after an upload or a removal
+  place_keys <- reactive({ s <- place_sets()
+    c(BASE_KEYS, unlist(lapply(s, function(z) setNames(vapply(z$places, `[[`, "", "key"), vapply(z$places, `[[`, "", "label"))))) })
+  # Places as choices for comparisons and charts: the region's own, then one group per uploaded set.
+  place_groups <- reactive({ s <- place_sets()
+    c(if (length(PLACE_CH)) list(`Named places` = PLACE_CH),
+      setNames(lapply(s, function(z) setNames(paste0("P:", vapply(z$places, `[[`, "", "key")), vapply(z$places, `[[`, "", "label"))),
+               vapply(s, `[[`, "", "name"))) })
   # An area can hold several places (e.g. Jeffreys Ledge + Wilkinson Basin): a click adds the place to the area being
   # marked, a second click takes it out again, and a place moves if another area held it. While the area's name is
   # empty or still the one made from its places, the name follows the places.
   area_places <- reactiveValues(A = character(), B = character(), C = character(), D = character())
-  place_name <- function(keys) paste(names(PLACE_KEYS)[match(keys, PLACE_KEYS)], collapse = " + ")
+  place_name <- function(keys) paste(vapply(keys, place_label, ""), collapse = " + ")
   set_places <- function(k, new) {
     old_auto <- place_name(area_places[[k]]); area_places[[k]] <- new
     if (!nzchar(area_names[[k]]) || identical(area_names[[k]], old_auto)) {
@@ -1409,7 +1429,7 @@ server <- function(input, output, session) {
     }
   }
   observeEvent(input$place_pick, {
-    pl <- input$place_pick; req(pl %in% PLACE_KEYS); k <- area_k(); cells <- place_cells(pl); old <- area_places[[k]]
+    pl <- input$place_pick; req(pl %in% place_keys()); k <- area_k(); cells <- place_cells(pl); old <- area_places[[k]]
     if (pl %in% old) {
       rest <- setdiff(old, pl); keep <- unlist(lapply(rest, place_cells))
       regions[[k]] <- sort(union(setdiff(regions[[k]], cells), keep))
@@ -1471,16 +1491,113 @@ server <- function(input, output, session) {
     k <- area_k(); col <- REGION_COL[[k]]; ap <- reactiveValuesToList(area_places)
     div(class = "place-row", style = sprintf("--c:%s; --ink:%s", col, ink_on(col)),
       div(class = "place-lead", HTML(sprintf("📍 <b>Or add named places</b> to %s (combine several; click again to remove):", k))),
-      lapply(seq_along(PLACE_KEYS), function(i) {
-        key <- PLACE_KEYS[[i]]; nm <- names(PLACE_KEYS)[i]; b <- PLACES[[key]]
-        owner <- names(REGION_COL)[vapply(names(REGION_COL), function(a) key %in% ap[[a]], TRUE)]
-        tags$button(type = "button", class = paste("place-chip", if (length(owner)) "used", if (k %in% owner) "on"),
-                    `data-bbox` = if (!is.null(b)) paste(b, collapse = ","),
-                    style = if (length(owner)) sprintf("--o:%s", REGION_COL[[owner[1]]]),
-                    title = if (k %in% owner) sprintf("%s is part of area %s: click to take it out", nm, k) else if (length(owner)) sprintf("%s is in area %s: click to move it to %s", nm, owner[1], k) else if (is.null(b)) sprintf("Every square where %s data exist", if (key == "dmr") "Maine DMR survey" else "EcoMon tow") else sprintf("Add %s to area %s", nm, k),
-                    onclick = send("place_pick", sprintf("'%s'", key)),
-                    if (length(owner)) span(class = "place-owner", owner[1]), nm)
-      }))
+      lapply(seq_along(BASE_KEYS), function(i) place_chip(BASE_KEYS[[i]], names(BASE_KEYS)[i], k, ap)),
+      lapply(place_sets(), function(z) div(class = "place-set",
+        div(class = "place-set-head", span(class = "fw-semibold", z$name), span(class = "text-muted", sprintf(" · %d places, from %s", length(z$places), z$file)),
+            tags$button(type = "button", class = "btn btn-link btn-sm p-0 ms-2 text-danger", title = "Remove this set of places from the app",
+                        onclick = send("pl_rm", sprintf("'%s'", z$id)), "Remove")),
+        lapply(z$places, function(p) place_chip(p$key, p$label, k, ap)))),
+      if (length(place_sets())) checkboxInput("pl_outlines", "Show outlines of uploaded places on the map", isolate(input$pl_outlines) %||% TRUE),
+      div(class = "mt-2", actionLink("pl_add", "＋ Add places from a file (shapefile, GeoJSON, KML or CSV of coordinates)", class = "small fw-semibold")))
+  })
+  place_chip <- function(key, nm, k, ap) {
+    b <- if (startsWith(key, "u.")) UPL$places[[key]]$bbox else PLACES[[key]]
+    ol <- if (startsWith(key, "u.")) jsonlite::toJSON(lapply(UPL$places[[key]]$outline, function(r) r[, c(2, 1), drop = FALSE]), digits = 5)
+    empty <- startsWith(key, "u.") && !length(place_cells(key))   # an uploaded place outside the map's squares
+    owner <- names(REGION_COL)[vapply(names(REGION_COL), function(a) key %in% ap[[a]], TRUE)]
+    tags$button(type = "button", class = paste("place-chip", if (length(owner)) "used", if (k %in% owner) "on"), disabled = if (empty) NA,
+                `data-bbox` = if (!is.null(b)) paste(b, collapse = ","), `data-outline` = ol,
+                style = if (length(owner)) sprintf("--o:%s", REGION_COL[[owner[1]]]),
+                title = if (empty) sprintf("%s lies outside the map's squares", nm) else if (k %in% owner) sprintf("%s is part of area %s: click to take it out", nm, k) else if (length(owner)) sprintf("%s is in area %s: click to move it to %s", nm, owner[1], k) else if (is.null(b)) sprintf("Every square where %s data exist", if (key == "dmr") "Maine DMR survey" else "EcoMon tow") else sprintf("Add %s to area %s", nm, k),
+                onclick = send("place_pick", sprintf("'%s'", key)),
+                if (length(owner)) span(class = "place-owner", owner[1]), nm)
+  }
+
+  # ---- Uploading places (R/places.R) --------------------------------------------------------------------------------
+  # A dialog takes the files, reads them at once, and shows what each place covers on the grid before anything is
+  # kept. "Add these places" saves the set in app/data/places/ for every session; Remove deletes that saved copy (the
+  # uploaded file is not kept). Areas that hold a removed place keep their squares.
+  pl_x <- reactiveVal(NULL); pl_warn <- reactiveVal(character())
+  observeEvent(input$pl_add, { pl_x(NULL); pl_warn(character())
+    showModal(modalDialog(title = "Add places from a file", size = "l", easyClose = TRUE,
+      p(class = "small text-muted", "Lobster management zones, closures, lease areas or any other polygons. Each one becomes a named place made of ",
+        "the map squares whose centers fall inside it, ready to add to an area in one click and to compare like any other place."),
+      fileInput("pl_files", NULL, multiple = TRUE, width = "100%", buttonLabel = "Choose files…", placeholder = "no file chosen",
+                accept = c(".zip", ".shp", ".shx", ".dbf", ".prj", ".cpg", ".sbn", ".sbx", ".qix", ".geojson", ".json", ".kml", ".kmz", ".gpkg", ".csv", ".tsv", ".txt")),
+      uiOutput("pl_read"),
+      footer = tagList(modalButton("Cancel"), actionButton("pl_save", "Add these places", class = "btn-primary")))) })
+  observeEvent(input$pl_files, { w <- character()
+    x <- tryCatch(withCallingHandlers(read_place_files(input$pl_files),
+                                      warning = function(e) { w <<- c(w, conditionMessage(e)); invokeRestart("muffleWarning") }),
+                  error = function(e) e)
+    pl_warn(w); pl_x(x) })
+  output$pl_read <- renderUI({
+    x <- pl_x()
+    if (is.null(x)) return(div(class = "small",
+      tags$ul(class = "mb-0",
+        tags$li(tags$b("Shapefile:"), " select its .shp, .shx, .dbf and .prj files together, or upload them as one .zip."),
+        tags$li(tags$b("GeoJSON, KML, KMZ or GeoPackage:"), " one file."),
+        tags$li(tags$b("CSV of coordinates:"), " columns ", tags$code("name, lon, lat"), " with one row per corner in drawing order ",
+                "(an optional ", tags$code("part"), " column splits a place into several polygons); or ", tags$code("name, west, east, south, north"),
+                " with one box per row; or ", tags$code("name, wkt"), " with POLYGON text. Decimal degrees, west negative."))))
+    if (inherits(x, "error")) return(div(class = "alert alert-danger py-2 small", "Could not read the file: ", conditionMessage(x)))
+    cols <- place_name_cols(x); f <- attr(x, "file")
+    tagList(
+      div(class = "small mb-2", sprintf("%d polygon%s read from %s.", nrow(x), if (nrow(x) == 1) "" else "s", f),
+          lapply(pl_warn(), function(w) div(class = "text-warning", w))),
+      div(class = "d-flex gap-3 flex-wrap",
+        div(style = "flex: 1 1 14rem", textInput("pl_set_name", "Name of this set", width = "100%",
+                                                 value = tools::toTitleCase(gsub("[_-]+", " ", tools::file_path_sans_ext(f))))),
+        div(style = "flex: 1 1 14rem", selectInput("pl_name_col", "Name each place by", width = "100%",
+                                                   choices = c(setNames(cols, cols), "Number them (Place 1, 2, ...)" = ""), selected = cols[1] %||% ""))),
+      uiOutput("pl_preview"))
+  })
+  pl_set <- reactive({ x <- pl_x(); req(inherits(x, "sf"))
+    nc <- input$pl_name_col %||% ""
+    make_place_set(x, "Places", if (nzchar(nc)) nc, env, OCEAN, id = "preview") })
+  output$pl_preview <- renderUI({
+    s <- pl_set(); n <- vapply(s$places, function(p) length(p$cells), 0L)
+    div(class = "small",
+      div(class = "fw-semibold mb-1", sprintf("%d place%s:", length(n), if (length(n) == 1) "" else "s")),
+      div(class = "pl-preview", tags$table(class = "table table-sm mb-0", tags$thead(tags$tr(tags$th("Place"), tags$th(class = "num", "Squares"), tags$th(class = "num", "km²"))),
+        tags$tbody(lapply(seq_along(n), function(i) tags$tr(class = if (!n[i]) "text-muted",
+          tags$td(s$places[[i]]$label), tags$td(class = "num", if (n[i]) n[i] else "none: outside the map"),
+          tags$td(class = "num", if (n[i]) fmt(sum(CELL_KM2[s$places[[i]]$cells])) else "")))))),
+      if (any(n == 0)) div(class = "text-warning mt-1", "Places outside the map's squares are kept but cannot be marked."))
+  })
+  observeEvent(input$pl_save, {
+    x <- pl_x(); req(inherits(x, "sf")); nm <- trimws(input$pl_set_name %||% ""); if (!nzchar(nm)) nm <- "Places"
+    base <- substr(gsub("^_|_$", "", gsub("[^a-z0-9]+", "_", tolower(nm))), 1, 30); if (!nzchar(base)) base <- "places"
+    id <- base; i <- 1; while (id %in% vapply(UPL$sets, `[[`, "", "id")) { i <- i + 1; id <- paste0(base, "_", i) }
+    nc <- input$pl_name_col %||% ""
+    s <- make_place_set(x, nm, if (nzchar(nc)) nc, env, OCEAN, id = id)
+    save_place_set(s, data_dir); upl_load(); place_sets(UPL$sets); removeModal()
+    showNotification(sprintf("Added %d places from %s as '%s'. They are under Named places, and in the Compare and chart place lists.",
+                             length(s$places), s$file, nm), duration = 8)
+  })
+  observeEvent(input$pl_rm, { id <- input$pl_rm; z <- Filter(function(s) s$id == id, UPL$sets); req(length(z)); z <- z[[1]]
+    showModal(modalDialog(title = sprintf("Remove '%s'?", z$name),
+      p(sprintf("Its %d places leave the app for everyone using it (the saved copy app/data/places/%s.rds is deleted). Areas already marked with them keep their squares.",
+                length(z$places), id)),
+      footer = tagList(modalButton("Cancel"), actionButton("pl_rm_ok", "Remove", class = "btn-danger")))) })
+  observeEvent(input$pl_rm_ok, { id <- req(input$pl_rm); keys <- names(UPL$places)[startsWith(names(UPL$places), paste0("u.", id, "."))]
+    for (k in names(REGION_COL)) if (any(area_places[[k]] %in% keys)) area_places[[k]] <- setdiff(area_places[[k]], keys)
+    remove_place_set(id, data_dir); upl_load(); place_sets(UPL$sets); removeModal()
+    showNotification("Removed.", duration = 4) })
+  # Outlines of uploaded places on the Areas map, with their names, so zone boundaries show while areas are marked.
+  observe({ req(ready$cmap); s <- place_sets()
+    m <- leaflet::leafletProxy("cmap") |> leaflet::clearGroup("places_up")
+    if (!isTRUE(input$pl_outlines %||% TRUE)) return()
+    for (z in s) for (p in z$places) {
+      col <- place_col(p$key)
+      lng <- unlist(lapply(p$outline, function(r) c(r[, 1], NA))); lat <- unlist(lapply(p$outline, function(r) c(r[, 2], NA)))
+      m <- m |> leaflet::addPolylines(lng, lat, group = "places_up", color = col, weight = 2, opacity = 0.9, dashArray = "5 4",
+                                      options = leaflet::pathOptions(interactive = FALSE))
+      cc <- place_cells(p$key)
+      if (length(cc)) m <- m |> leaflet::addLabelOnlyMarkers(mean(env$lon[cc]), mean(env$lat[cc]), label = p$label, group = "places_up",
+        labelOptions = leaflet::labelOptions(noHide = TRUE, textOnly = TRUE, direction = "center",
+          style = list("font-size" = "11px", "font-weight" = "600", color = col, "text-shadow" = "0 0 3px #fff, 0 0 3px #fff")))
+    }
   })
   output$area_hint <- renderUI({
     k <- area_k(); col <- REGION_COL[[k]]; r <- reactiveValuesToList(regions)
@@ -1679,7 +1796,7 @@ server <- function(input, output, session) {
     r <- reactiveValuesToList(regions); d <- pin_data()
     reg <- setNames(paste0("R:", names(REGION_COL)), sprintf("%s%s", vapply(names(REGION_COL), aname, ""), ifelse(lengths(r[names(REGION_COL)]) > 0, "", " (not marked yet)")))
     sig <- if (is.null(d)) character() else setNames(paste0("S:", d$sid), sprintf("Sighting %d: %s, %s", d$pin, d$name, format(d$date, "%d %b %Y")))
-    c(list(Map = c("Whole map" = "whole"), Areas = reg), if (length(PLACE_CH)) list(`Named places` = PLACE_CH), if (length(sig)) list(`Pinned sightings` = sig))
+    c(list(Map = c("Whole map" = "whole"), Areas = reg), place_groups(), if (length(sig)) list(`Pinned sightings` = sig))
   })
   cmp_periods <- reactive({
     w <- month_label(mon_sel())
@@ -1712,7 +1829,7 @@ server <- function(input, output, session) {
     L <- all_layers()[[id]]; C <- cube(id)
     flat <- unlist(unname(cmp_things())); lab <- names(flat)[match(thing, flat)]
     lab <- sub(" \\(not marked yet\\)", "", lab %||% thing)
-    col <- if (startsWith(thing, "R:")) REGION_COL[[sub("R:", "", thing)]] else if (startsWith(thing, "P:")) PLACE_COL[[sub("P:", "", thing)]]
+    col <- if (startsWith(thing, "R:")) REGION_COL[[sub("R:", "", thing)]] else if (startsWith(thing, "P:")) place_col(sub("P:", "", thing))
            else if (startsWith(thing, "S:")) PIN_COL else "#555555"
     if (startsWith(thing, "S:")) {
       s <- med$sightings[sid == as.integer(sub("S:", "", thing))]
@@ -1933,7 +2050,7 @@ server <- function(input, output, session) {
     r <- reactiveValuesToList(regions)
     c(list(Map = c("Whole map" = "whole"), Areas = setNames(paste0("R:", names(REGION_COL)),
       sprintf("%s%s", vapply(names(REGION_COL), aname, ""), ifelse(lengths(r[names(REGION_COL)]) > 0, "", " (not marked yet)")))),
-      if (length(PLACE_CH)) list(`Named places` = PLACE_CH))
+      place_groups())
   })
   observe({
     ch <- layer_choices(); ids <- unlist(ch, use.names = FALSE); cur <- isolate(input$ml_layers)
@@ -1960,7 +2077,7 @@ server <- function(input, output, session) {
     a <- input$ml_areas; req(length(a) > 0)
     lapply(a, function(x) {
       if (x == "whole") return(list(key = x, name = "Whole map", cells = which(OCEAN), col = "#555555"))
-      if (startsWith(x, "P:")) { k <- sub("P:", "", x); return(list(key = x, name = k, cells = place_cells(k), col = PLACE_COL[[k]])) }
+      if (startsWith(x, "P:")) { k <- sub("P:", "", x); return(list(key = x, name = place_label(k), cells = place_cells(k), col = place_col(k))) }
       k <- sub("R:", "", x); list(key = x, name = aname(k), cells = regions[[k]], col = REGION_COL[[k]])
     })
   })

@@ -34,6 +34,7 @@ keep them up to date (Section 7). Example connector files for each kind of data 
 | `app/` | The app (`app.R`) and its scripts, styles and icons (`www/`) |
 | `R/connectors.R` | Reads a connector's data, places each record on the grid, and builds its layers |
 | `R/region.R` | Reads `config/region.yml`: the grid, time axis, region name and named places |
+| `R/places.R` | Reads uploaded places (lobster zones and other polygons) from shapefiles, GeoJSON, KML or CSV |
 | `config/region.yml` | The region settings |
 | `connectors/` | Connector files (`.yml`), one per data source; empty until a source is added |
 | `scripts/refresh_sources.R` | Rebuilds connected sources outside the app (on a schedule, or after large changes) |
