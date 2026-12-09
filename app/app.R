@@ -896,21 +896,21 @@ asset <- function(f) sprintf("%s?v=%d", f, as.integer(file.mtime(file.path("www"
 
 ui <- bslib::page_navbar(
   selected = "Explore",
-  # The title with the whale diving below a wave line under it (whale.svg: C. H. Ross's right whale drawing). Both
-  # whales are centered halfway between the wave line and the bottom of the header (at 1280 px: wave about 46 px,
-  # bottom 117 px, centers about 81 px).
+  # The title with the whale diving below a wave line under it (whale.svg: C. H. Ross's right whale drawing). The sky
+  # (navbar gradient) and the sea below the wave (.sea-wide) have separate gradients.
   title = span(class = "brand", span(class = "brand-text", "Sea Data Explorer"),
     span(class = "brand-water", span(class = "sea-wide"),   # the sea: a wave line and water across the whole header
-      # A second whale under the tour button, rising toward the surface (outside the sea's fade, so it stays clear), with its bubbles above its head.
+      # A second whale, rising toward the surface with its bubbles above its head. It swims to sit under the selected tab
+      # (explorer.js) and stays under the tour button when the tabs fold into the menu.
       HTML('<svg class="whale-rise" viewBox="0 0 80 44" aria-hidden="true">
       <g transform="translate(36 28) rotate(-24) translate(-26 -9.6)"><image href="whale.svg" width="52" height="19.1"/></g>
       <circle cx="63" cy="11" r="1.3" fill="none" stroke="#e3eef9" stroke-opacity="0.7" stroke-width="0.6"/>
       <circle cx="66" cy="6" r="1" fill="none" stroke="#e3eef9" stroke-opacity="0.6" stroke-width="0.55"/>
       <circle cx="64.5" cy="1.8" r="0.7" fill="none" stroke="#e3eef9" stroke-opacity="0.5" stroke-width="0.5"/></svg>'),
       HTML('<svg class="brand-sea" viewBox="0 0 210 36" aria-hidden="true">
-      <g transform="translate(123 32) rotate(19) translate(-31 -11.4)"><image href="whale.svg" width="62" height="22.8"/></g>
-      <circle cx="144" cy="24" r="1.4" fill="none" stroke="#e3eef9" stroke-opacity="0.75" stroke-width="0.7"/>
-      <circle cx="141" cy="20.5" r="1" fill="none" stroke="#e3eef9" stroke-opacity="0.65" stroke-width="0.6"/></svg>'))), id = "nav",
+      <g transform="translate(40 32) rotate(19) translate(-31 -11.4)"><image href="whale.svg" width="62" height="22.8"/></g>
+      <circle cx="61" cy="24" r="1.4" fill="none" stroke="#e3eef9" stroke-opacity="0.75" stroke-width="0.7"/>
+      <circle cx="58" cy="20.5" r="1" fill="none" stroke="#e3eef9" stroke-opacity="0.65" stroke-width="0.6"/></svg>'))), id = "nav",
   window_title = "Sea Data Explorer",
   theme = bslib::bs_theme(version = 5, bg = "#ffffff", fg = "#1d1b2e", primary = VIR[3], secondary = "#6b6880",
                           success = VIR[5], info = VIR[4], warning = "#C9A800", danger = "#B3261E",
@@ -922,7 +922,7 @@ ui <- bslib::page_navbar(
                                 tags$link(rel = "stylesheet", href = asset("tour.css")), tags$link(rel = "stylesheet", href = asset("explorer.css")),
                                 tags$script(HTML(sprintf("window.SEA_DATA = %s;", jsonlite::toJSON(list(region = REGION_NAME, builtin = HAS_ENV && HAS_DMR && HAS_ECO), auto_unbox = TRUE)))),
                                 tags$script(src = asset("explorer.js"), defer = NA), tags$script(src = asset("tour.js"), defer = NA)), tags$style(HTML(
-    "/* navbar: soft purple fading to light blue */
+    "/* navbar: the sky, soft purple fading to light blue; the sea below the wave (.sea-wide) is a deeper teal to navy */
      .navbar {background: linear-gradient(90deg, #4a3d7a 0%, #575a99 32%, #6c84ba 64%, #a9cbe9 100%) !important;
               box-shadow: 0 2px 8px rgba(29,27,46,0.25); border: none;}
      .navbar .nav-link {color: rgba(255,255,255,0.8) !important; font-weight: 500;}
@@ -934,11 +934,12 @@ ui <- bslib::page_navbar(
      .navbar {padding-top: 0.75rem; padding-bottom: 2.4rem;}
      .navbar .nav-link {font-size: 1.08rem;}
      .brand-sea {width: 270px; height: 46px; margin: 0 0 -8px; overflow: visible; display: block; position: relative; z-index: 1;}
-     .sea-wide {position: absolute; left: 0; right: 0; height: 84px; pointer-events: none; z-index: 0;
+     .sea-wide {position: absolute; left: 0; right: 0; height: 200px; pointer-events: none; z-index: 0;
        /* one image for the wave line and the water under it: no seam between them */
-       background: url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 240 65.5' preserveAspectRatio='none'%3E%3Cdefs%3E%3ClinearGradient id='w' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0' stop-color='%23cfe4f6' stop-opacity='0.24'/%3E%3Cstop offset='1' stop-color='%23cfe4f6' stop-opacity='0.03'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M0 6 C4.4 6 5.9 3.8 9.9 3.8 C13.6 3.8 16.3 6.5 22.0 6 C28.8 6 31.2 2.6 37.3 2.6 C43.1 2.6 47.2 6.8 56.0 6 C59.6 6 60.9 4.5 64.1 4.5 C67.2 4.5 69.3 6.4 74.0 6 C82.2 6 85.1 3.1 92.5 3.1 C99.4 3.1 104.3 6.7 115.0 6 C120.2 6 122.0 4.0 126.7 4.0 C131.1 4.0 134.2 6.5 141.0 6 C147.2 6 149.4 2.9 154.9 2.9 C160.2 2.9 163.9 6.8 172.0 6 C176.0 6 177.4 4.7 181.0 4.7 C184.4 4.7 186.8 6.3 192.0 6 C201.6 6 205.0 3.4 213.6 3.4 C221.8 3.4 227.5 6.7 240.0 6 V65.5 H0Z' fill='url(%23w)'/%3E%3Cpath d='M0 6 C4.4 6 5.9 3.8 9.9 3.8 C13.6 3.8 16.3 6.5 22.0 6 C28.8 6 31.2 2.6 37.3 2.6 C43.1 2.6 47.2 6.8 56.0 6 C59.6 6 60.9 4.5 64.1 4.5 C67.2 4.5 69.3 6.4 74.0 6 C82.2 6 85.1 3.1 92.5 3.1 C99.4 3.1 104.3 6.7 115.0 6 C120.2 6 122.0 4.0 126.7 4.0 C131.1 4.0 134.2 6.5 141.0 6 C147.2 6 149.4 2.9 154.9 2.9 C160.2 2.9 163.9 6.8 172.0 6 C176.0 6 177.4 4.7 181.0 4.7 C184.4 4.7 186.8 6.3 192.0 6 C201.6 6 205.0 3.4 213.6 3.4 C221.8 3.4 227.5 6.7 240.0 6' fill='none' stroke='%23d7e6f5' stroke-width='1.2' stroke-opacity='0.8' vector-effect='non-scaling-stroke'/%3E%3C/svg%3E\") repeat-x 0 0 / 308px 84px;
-       -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 45%, rgba(0,0,0,0.35) 100%);
-               mask-image: linear-gradient(90deg, #000 0%, #000 45%, rgba(0,0,0,0.35) 100%);}
+       background: url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 240 65.5' preserveAspectRatio='none'%3E%3Cdefs%3E%3ClinearGradient id='w' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0' stop-color='%232f7fa8' stop-opacity='0.9'/%3E%3Cstop offset='0.5' stop-color='%23215f8c' stop-opacity='0.95'/%3E%3Cstop offset='1' stop-color='%23143d66'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M0 6 C4.4 6 5.9 3.8 9.9 3.8 C13.6 3.8 16.3 6.5 22.0 6 C28.8 6 31.2 2.6 37.3 2.6 C43.1 2.6 47.2 6.8 56.0 6 C59.6 6 60.9 4.5 64.1 4.5 C67.2 4.5 69.3 6.4 74.0 6 C82.2 6 85.1 3.1 92.5 3.1 C99.4 3.1 104.3 6.7 115.0 6 C120.2 6 122.0 4.0 126.7 4.0 C131.1 4.0 134.2 6.5 141.0 6 C147.2 6 149.4 2.9 154.9 2.9 C160.2 2.9 163.9 6.8 172.0 6 C176.0 6 177.4 4.7 181.0 4.7 C184.4 4.7 186.8 6.3 192.0 6 C201.6 6 205.0 3.4 213.6 3.4 C221.8 3.4 227.5 6.7 240.0 6 V65.5 H0Z' fill='url(%23w)'/%3E%3Cpath d='M0 6 C4.4 6 5.9 3.8 9.9 3.8 C13.6 3.8 16.3 6.5 22.0 6 C28.8 6 31.2 2.6 37.3 2.6 C43.1 2.6 47.2 6.8 56.0 6 C59.6 6 60.9 4.5 64.1 4.5 C67.2 4.5 69.3 6.4 74.0 6 C82.2 6 85.1 3.1 92.5 3.1 C99.4 3.1 104.3 6.7 115.0 6 C120.2 6 122.0 4.0 126.7 4.0 C131.1 4.0 134.2 6.5 141.0 6 C147.2 6 149.4 2.9 154.9 2.9 C160.2 2.9 163.9 6.8 172.0 6 C176.0 6 177.4 4.7 181.0 4.7 C184.4 4.7 186.8 6.3 192.0 6 C201.6 6 205.0 3.4 213.6 3.4 C221.8 3.4 227.5 6.7 240.0 6' fill='none' stroke='%23d7e6f5' stroke-width='1.2' stroke-opacity='0.8' vector-effect='non-scaling-stroke'/%3E%3C/svg%3E\") repeat-x 0 0 / 308px 84px,
+         linear-gradient(#143d66, #143d66) 0 83px / 100% 100% no-repeat;   /* deep water continues to the header's bottom edge */
+       -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 55%, rgba(0,0,0,0.8) 100%);
+               mask-image: linear-gradient(90deg, #000 0%, #000 55%, rgba(0,0,0,0.8) 100%);}
      .brand-text, .navbar-nav, .navbar .tour-start, .navbar-toggler {position: relative; z-index: 1;}
      /* Add a data source: inputs fill their column and rows wrap, so nothing spills into the preview beside it */
      .add-source .shiny-input-container:not(.shiny-input-container-inline) {width: 100% !important; max-width: 100%;}
@@ -951,8 +952,12 @@ ui <- bslib::page_navbar(
      .cell-more summary {cursor: pointer; white-space: nowrap; color: var(--bs-primary);}
      .cell-more summary::marker {color: #9a98ad;}
      .cell-more[open] .cell-more-body {font-size: 0.85em; margin-top: 0.2rem; max-width: 22rem;}
-     .whale-rise {position: absolute; right: 40px; top: 34px; z-index: 0; width: 136px; height: 75px;}   /* below the tour button */
-     .whale-rise image {filter: brightness(0.55) saturate(1.3);}   /* darker than the first: it sits on the light end of the header */
+     .whale-rise {position: absolute; right: 40px; top: 65px; z-index: 0; width: 100px; height: 55px;}   /* its top bubble starts just below the selected tab's underline (62 px at 1280 px) */
+     .whale-rise image {filter: brightness(0.92);}   /* slightly darker than the first, which sits nearer the wave */
+     /* it swims to sit under the selected tab (explorer.js) and faces the way it swims */
+     .whale-rise.swim-anim {transition: left 1.2s cubic-bezier(.45,.05,.35,1), transform 0.35s;}
+     .whale-rise.swim-left {transform: scaleX(-1);}
+     .whale-rise {transition: transform 0.35s;}
      @media (max-width: 991.98px) {.whale-rise {right: 70px;}}
      @media (max-width: 600px) {.whale-rise {display: none;}}   /* too narrow for two whales */
      @media (min-width: 992px) {.navbar > .container-fluid {align-items: flex-start;} .navbar-nav {margin-top: -0.1rem;}}

@@ -176,3 +176,34 @@
     c.classList.add("wheel-hint"); clearTimeout(t); t = setTimeout(() => c.classList.remove("wheel-hint"), 1400);
   }, { passive: true });
 })();
+
+// The rising whale in the header swims to sit under the selected top tab, turning to face the way it swims. With the
+// tabs folded into the menu (narrow windows) it stays at its place from the stylesheet.
+(function () {
+  "use strict";
+  const BODY = 36 / 80;   // the whale's body center, as a share of the whale-rise drawing's width (viewBox 0 0 80 44)
+  let lastX = null;
+  function swim(animate) {
+    const w = document.querySelector(".whale-rise"), a = document.querySelector("#nav a.nav-link.active");
+    if (!w || !w.getBoundingClientRect().width) return;
+    let box = w.parentElement;   // the containing block: the nearest positioned ancestor (an SVG has no offsetParent)
+    while (box && box !== document.body && getComputedStyle(box).position === "static") box = box.parentElement;
+    const r = a && a.getBoundingClientRect();
+    if (!r || !r.width || getComputedStyle(a.closest(".navbar-collapse") || a).display === "none" || r.top > 80) {
+      w.style.left = ""; w.style.right = ""; w.classList.remove("swim-left"); lastX = null; return;
+    }
+    const p = box.getBoundingClientRect();
+    const ww = w.getBoundingClientRect().width;
+    const at = x0 => r.left + r.width / 2 - p.left - ww * x0;   // the left edge that puts the body under the tab
+    let x = at(w.classList.contains("swim-left") ? 1 - BODY : BODY);
+    if (lastX !== null && x < lastX - 1) w.classList.add("swim-left");
+    else if (lastX !== null && x > lastX + 1) w.classList.remove("swim-left");
+    x = at(w.classList.contains("swim-left") ? 1 - BODY : BODY);   // mirrored, the body sits at 1 - BODY
+    w.classList.toggle("swim-anim", !!animate);
+    w.style.right = "auto"; w.style.left = x + "px"; lastX = x;
+  }
+  document.addEventListener("shown.bs.tab", e => { if (e.target.closest("#nav")) swim(true); });
+  window.addEventListener("resize", () => swim(false));
+  window.addEventListener("load", () => swim(false));
+  document.addEventListener("DOMContentLoaded", () => setTimeout(() => swim(false), 50));
+})();
