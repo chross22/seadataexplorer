@@ -180,7 +180,9 @@
 
 // The rising whale in the header swims to sit under the selected top tab. It swims along a sine wave (up and down
 // 9 px, nose following the slope), flips to face the way it goes when it reverses, and eases in
-// and out. With the tabs folded into the menu (narrow windows) it stays at its place from the stylesheet.
+// and out. With the tabs folded into the menu (narrow windows) it stays at its place from the stylesheet. Shiny sends
+// a resize event as each tab is shown; only a real change of window width re-places the whale, so the swim is not cut
+// short.
 (function () {
   "use strict";
   const BODY = 36 / 80;   // the whale's body center, as a share of the whale-rise drawing's width (viewBox 0 0 80 44)
@@ -218,12 +220,13 @@
       const s = s1;   // reversing direction is a quick flip, at the start of the swim
       st = { x: x0 + dx * e, y: y, s: s };
       place(w, ww, st.x, y, s, ang);
-      if (t < 1) raf = requestAnimationFrame(step); else st.s = s1;
+      if (t < 1) raf = requestAnimationFrame(step); else { st.s = s1; st.y = 0; }
     };
     raf = requestAnimationFrame(step);
   }
   document.addEventListener("shown.bs.tab", e => { if (e.target.closest("#nav")) swim(true); });
-  window.addEventListener("resize", () => swim(false));
+  let lastW = window.innerWidth;
+  window.addEventListener("resize", () => { if (window.innerWidth !== lastW) { lastW = window.innerWidth; swim(false); } });
   window.addEventListener("load", () => swim(false));
   document.addEventListener("DOMContentLoaded", () => setTimeout(() => swim(false), 50));
 })();
