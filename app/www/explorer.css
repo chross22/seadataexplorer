@@ -269,3 +269,23 @@ body.no-sidebar .bslib-sidebar-layout {--_sidebar-width: 0px !important; grid-te
 .chart-bar .form-group {margin-bottom: 0;}
 .add-var .selectize-input {border: 1px dashed #365C8D; color: #365C8D; font-weight: 600; background: #f7f9fc;}
 .add-var .selectize-input input::placeholder {color: #365C8D; font-weight: 600;}
+
+/* Analyze data: the answer as a statistics table (app.R, table_ui) */
+.cmp-block {margin-bottom: 1.1rem;}
+.cmp-answer-head2 {margin-bottom: 0.35rem; line-height: 1.35;}
+.cmp-stats {font-size: 0.85rem; margin-bottom: 0.3rem; font-variant-numeric: tabular-nums;}
+.cmp-stats th {font-weight: 600; color: #4a4760; vertical-align: bottom; white-space: nowrap; border-bottom-width: 1px;}
+.cmp-stats th.grp-h {text-align: center; border-bottom: 1px solid #d6d3e3; color: #6b6880; font-weight: 500;}
+.cmp-stats .num {text-align: right; white-space: nowrap;}
+.cmp-stats td.place {white-space: nowrap;}
+.cmp-stats td.mean {font-weight: 600;}
+.cmp-stats td.ci, .cmp-stats td.n {color: #6b6880;}
+.cmp-stats td.q {color: #3b3950;}
+.cmp-stats tr.grp td {background: #f1eff8; font-weight: 600; color: #46337E; padding-top: 0.35rem; font-size: 0.8rem; letter-spacing: 0.02em;}
+.cmp-stats tr.ref-row td {background: #fbfaf2;}
+.cmp-stats .dot {display: inline-block; width: 0.65rem; height: 0.65rem; border-radius: 50%; margin-right: 0.4rem; vertical-align: -1px;}
+.cmp-foot {font-size: 0.75rem; line-height: 1.35;}
+.cmp-sure-fold {margin-top: 0.4rem;}
+.cmp-sure-fold > summary {font-size: 0.85rem; color: #365C8D; cursor: pointer;}
+.chart-pal .form-group, .chart-pal .shiny-input-container {margin-bottom: 0;}
+.chart-pal select, .chart-pal .selectize-input {font-size: 0.82rem;}

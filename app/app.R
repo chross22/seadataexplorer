@@ -198,6 +198,37 @@ ink_on <- function(col) {   # white or dark text, whichever contrasts with a bac
 }
 REGION_COL <- c(A = "#440154", B = "#39568C", C = "#1F988B", D = "#7AD151")
 PIN_COL <- "#1d1b2e"
+# Colour schemes for the charts in Analyze data's chart box. "area" keeps the map's area and place colours; the others
+# give the series, in the order they are drawn, the scheme's colours in turn (greys, such as the whole map, stay grey).
+CHART_PALS <- c("Colours: as on the map" = "area", "Colour-blind safe (Okabe–Ito)" = "okabe", "Viridis" = "viridis",
+                "Tableau 10" = "tableau", "Dark 2" = "dark2", "Set 1" = "set1")
+chart_pal_cols <- function(name, n) switch(name,
+  okabe = unname(grDevices::palette.colors(9, "Okabe-Ito"))[c(2:8)], viridis = grDevices::hcl.colors(max(n, 2), "viridis"),
+  tableau = unname(grDevices::palette.colors(10, "Tableau 10")), dark2 = unname(grDevices::palette.colors(8, "Dark 2")),
+  set1 = unname(grDevices::palette.colors(9, "Set 1")), character())
+# Recolour a plotly chart: every non-grey colour found in its traces (marker, line, fill), in order of first use, is
+# replaced by the next colour of the scheme, keeping any transparency.
+recolor <- function(p, pal) {
+  if (is.null(p) || is.null(pal) || identical(pal, "area")) return(p)
+  b <- plotly::plotly_build(p)
+  key <- function(x) { if (!is.character(x) || length(x) != 1 || is.na(x)) return(NA_character_)
+    m <- regmatches(x, regexec("^rgba?\\(\\s*([0-9.]+)\\s*,\\s*([0-9.]+)\\s*,\\s*([0-9.]+)", x))[[1]]
+    rgb <- if (length(m) == 4) as.numeric(m[2:4]) else tryCatch(as.numeric(grDevices::col2rgb(x)[, 1]), error = function(e) NULL)
+    if (is.null(rgb) || diff(range(rgb)) < 20) return(NA_character_)    # greys, black and white stay as they are
+    sprintf("#%02X%02X%02X", round(rgb[1]), round(rgb[2]), round(rgb[3])) }
+  alpha_of <- function(x) { m <- regmatches(x, regexec("^rgba\\([^,]+,[^,]+,[^,]+,\\s*([0-9.]+)", x))[[1]]; if (length(m) == 2) as.numeric(m[2]) else 1 }
+  paths <- list(c("marker", "color"), c("line", "color"), "fillcolor", c("marker", "line", "color"))
+  seen <- character()
+  for (tr in b$x$data) for (pth in paths) { k <- key(tryCatch(tr[[pth]], error = function(e) NULL)); if (!is.na(k)) seen <- union(seen, k) }
+  if (!length(seen)) return(b)
+  new <- chart_pal_cols(pal, length(seen)); if (!length(new)) return(b)
+  new <- rep_len(new, length(seen)); names(new) <- seen
+  swap <- function(x) { k <- key(x); if (is.na(k)) return(x); a <- alpha_of(x); v <- as.numeric(grDevices::col2rgb(new[[k]])[, 1])
+    if (a < 1) sprintf("rgba(%d,%d,%d,%s)", v[1], v[2], v[3], a) else new[[k]] }
+  b$x$data <- lapply(b$x$data, function(tr) { for (pth in paths) { v <- tryCatch(tr[[pth]], error = function(e) NULL)
+    if (is.character(v) && length(v) == 1) tr[[pth]] <- swap(v) }; tr })
+  b
+}
 SEASONS <- list(All = 1:12, Winter = c(12, 1, 2), Spring = 3:5, Summer = 6:8, Autumn = 9:11)
 # Each month's season (1 winter to 4 autumn) and season-year: December belongs to the next year's winter, so winter
 # 2024 is December 2023 to February 2024. A season is drawn at its middle month (January, April, July, October).
@@ -599,7 +630,7 @@ compare <- div(class = "cmp-page",
   bslib::navset_card_pill(id = "tabs", full_screen = TRUE,
         bslib::nav_panel("This comparison",
           div(class = "chart-bar",
-            radioButtons("cmp_chart", NULL, c("Values" = "bars", "Dots" = "dots", "Difference from the highest" = "diff",
+            radioButtons("cmp_chart", NULL, c("Values" = "bars", "Dots" = "dots", "Difference from the reference" = "diff",
                          "Spread across squares" = "spread", "Through the year" = "year_mon", "Year by year" = "years"), inline = TRUE),
             # Which variable the chart draws (when the question has several), and a picker that adds one to the question.
             div(class = "d-flex flex-wrap align-items-center gap-2", uiOutput("cmp_chart_var_ui", inline = TRUE),
@@ -642,7 +673,10 @@ compare <- div(class = "cmp-page",
           plotly::plotlyOutput("rel_plot", height = 380), uiOutput("src_rel"), report_btn("rel_plot")),
         bslib::nav_panel("Area profiles",
           p(class = "small text-muted", "Every layer averaged over each marked area for the time window (period 1). The Source column says where each row comes from; the Data tab lists the sources in full."),
-          DT::DTOutput("profile")))
+          DT::DTOutput("profile")),
+        bslib::nav_spacer(),
+        # The colours of every chart in this box (app.R, recolor()); the default keeps each area's colour from the map.
+        bslib::nav_item(div(class = "chart-pal", selectInput("chart_pal", NULL, CHART_PALS, width = "250px"))))
 )
 
 # ---- Report tab -----------------------------------------------------------------------------------------------
@@ -867,10 +901,11 @@ help_tab <- div(class = "container-lg py-3", style = "max-width: 900px",
               "periods, and every place and period picked is compared with the others, with one answer per layer. The first layer is shown on the Places map and ",
               "becomes Explore's map layer too; hotspots keep their own layer, so whale hotspots can be compared by sea temperature. ",
               "For a survey or plankton layer, the species or taxa are those set in Explore's sidebar, as the line under the question says. Places include the marked areas and the region's named places. The answer is broken down by season ",
-              "(default) or by month, or given for the whole period. Within each, the rows are ranked from highest down, each ",
-              "given as its difference from the highest, and every pair is checked year to year. ",
-              "The chart can be switched between values, dots, differences from the highest, the spread across squares, the ",
-              "months through the year, and year by year."),
+              "(default) or by month, or given for the whole period, as a table: for each place the mean with its 95% confidence interval ",
+              "(from the spread across years), the 10%, 25%, 50%, 75% and 90% quantiles of the square-month values, the number of years ",
+              "and square-months, and the difference from the reference, the first place picked. Every pair is checked year to year (folded under the table). ",
+              "The chart can be switched between values, dots, differences from the reference, the spread across squares, the ",
+              "months through the year, and year by year; the menu at the chart box's top right sets the colours of every chart in it."),
       tags$li(tags$b("Charts"), " (at the bottom of Analyze data). ", tags$em("Over time"), " and ", tags$em("Seasonal cycle"), " plot each area, ",
               tags$em("Layers & areas"), " draws up to four layers for several areas in one figure with the range of values ",
               "(middle 50%, 80%, 90%, or lowest to highest), ", tags$em("Relationship"), " plots one layer against another, and ",
@@ -1936,9 +1971,12 @@ server <- function(input, output, session) {
     num <- C$num[t$cells, t$idx, drop = FALSE]; den <- C$den[t$cells, t$idx, drop = FALSE]
     sm <- finish(L, num, den, md); sm <- sm[is.finite(sm)]
     yv <- finish(L, rowsum(colSums(num), g)[, 1], rowsum(colSums(den), g)[, 1], md); yv <- yv[is.finite(yv)]
+    v <- finish(L, sum(num), sum(den), md); ny <- length(yv)
+    half <- if (ny > 1 && is.finite(v)) qt(0.975, ny - 1) * sd(yv) / sqrt(ny) else NA_real_
     list(n = length(sm), q = if (length(sm)) quantile(sm, c(0.1, 0.25, 0.5, 0.75, 0.9), names = FALSE) else rep(NA_real_, 5),
-         ny = length(yv), yr = if (length(yv)) range(yv) else c(NA_real_, NA_real_), ysd = if (length(yv) > 1) sd(yv) else NA_real_)
+         ny = ny, yr = if (ny) range(yv) else c(NA_real_, NA_real_), ysd = if (ny > 1) sd(yv) else NA_real_, ci = v + c(-1, 1) * half)
   }
+  yr_word <- function() if (identical(input$cmp_split, "season")) "season-years" else "years"
   spread_text <- function(t, u) { st <- t$st
     if (is.null(st) || !st$n) return("")
     yrs <- if (identical(input$cmp_split, "season")) "season-years" else "years"
@@ -1965,9 +2003,10 @@ server <- function(input, output, session) {
     paste0(sprintf("%s (%s). Each value is %s. ", L$label, L$units, value_how(L)),
            if (length(when)) paste0("When: ", paste(when, collapse = "; "), ". ") else "", seas,
            "Where: ", paste(where, collapse = "; "), ". ",
-           sprintf("Spread: the median and middle 50%% and 80%% are of the square-month values (one %s square in one month); the yearly range and SD are of the place's value in each %s. ",
-                   CELL_TEXT, if (identical(input$cmp_split, "season")) "season-year" else "year"),
-           "Within each season or month, rows are ranked highest first and each difference is from the highest.")
+           sprintf("95%% CI: the mean plus or minus t(0.975, n − 1) × SD / √n, where SD is the standard deviation of the place's value in each of its n %s (each %s one sample, since neighbouring squares and months are not independent); no CI with fewer than two. ",
+                   yr_word(), sub("s$", "", yr_word())),
+           sprintf("Quantiles are of the square-month values (one %s square in one month), so they show the spread across the place and period, not the uncertainty of the mean. ", CELL_TEXT),
+           "Within each season or month, each difference is from the first place picked (the reference).")
   }
   # A title that says what, by what, where and when: "Bottom temperature by season: Jordan Basin (A), Whole map; period 1 (2024–2025)".
   cmp_title <- function(r) {
@@ -1981,12 +2020,12 @@ server <- function(input, output, session) {
     rows <- cmp_rows_for(id); L <- all_layers()[[id]]; u <- L$units
     rows <- lapply(rows, function(t) { t$st <- row_stats(t, L); t }); mp <- length(input$cmp_per) > 1
     # Everything picked is compared with everything else. Within each season or month (or the whole period), the
-    # highest value is the yardstick: each other row is given as its difference from the highest, the table and the
-    # difference chart rank by it, and the year-to-year check takes every pair.
+    # reference is the first place picked (in its first period): each other row is given as its difference from it,
+    # so the yardstick is the same place in every season. The year-to-year check takes every pair.
     parts <- vapply(rows, `[[`, "", "part"); vals <- vapply(rows, `[[`, 0, "v"); is_ref <- logical(length(rows))
     for (p in unique(parts)) { j <- which(parts == p); jj <- j[is.finite(vals[j])]
-      is_ref[if (length(jj)) jj[which.max(vals[jj])] else j[1]] <- TRUE }
-    # Each row is measured against the highest in the same season or month (a sighting: the part holding its month).
+      is_ref[if (length(jj)) jj[1] else j[1]] <- TRUE }
+    # Each row is measured against the reference in the same season or month (a sighting: the part holding its month).
     ref_of <- function(t) { p <- t$part
       if (t$pkey == "s" && length(unique(parts)) > 1) { pp <- Filter(function(x) t$mon %in% x$months, cmp_parts()); p <- if (length(pp)) pp[[1]]$name else parts[1] }
       j <- which(is_ref & parts == p); if (length(j)) rows[[j[1]]] else rows[[which(is_ref)[1]]] }
@@ -1999,12 +2038,23 @@ server <- function(input, output, session) {
               row_label(ref, mp), fmt(ref$v, u), if (is.finite(pc) && !isTRUE(L$static)) sprintf(", %s%s%%", if (pc > 0) "+" else "−", fmt(abs(pc))) else "")
     }
     others <- rows[!is_ref]; ri <- which(is_ref)[1]; ref <- rows[[ri]]
-    ord <- order(match(parts, unique(parts)), -ifelse(is.finite(vals), vals, -Inf))   # by season or month, then highest first
+    ord <- order(match(parts, unique(parts)), !is_ref)   # by season or month, the reference first, then in the order picked
     lines <- vapply(ord, function(k) { t <- rows[[k]]
       n_part <- sum(parts == t$part)
-      if (is_ref[k]) sprintf("%s%s: %s%s.", part_label(t), row_label(t, mp), fmt(t$v, u), if (n_part > 1 && is.finite(t$v)) ", the highest" else "")
+      if (is_ref[k]) sprintf("%s%s: %s%s.", part_label(t), row_label(t, mp), fmt(t$v, u), if (n_part > 1 && is.finite(t$v)) " (the reference)" else "")
       else sentence(t) }, "")
-    lines_full <- paste0(lines, vapply(ord, function(k) spread_text(rows[[k]], u), ""))   # with the spread: for the report
+    # For the report: one self-contained line per row, with the mean, its 95% CI, the quantiles and the difference.
+    lines_full <- vapply(ord, function(k) { t <- rows[[k]]; st <- t$st; ref <- ref_of(t)
+      head <- sprintf("%s%s: ", part_label(t), row_label(t, mp))
+      if (!is.finite(t$v)) return(paste0(head, "no value."))
+      ci <- if (!is.null(st) && all(is.finite(st$ci))) sprintf(" (95%% CI %s to %s, %d %s)", fmt(st$ci[1]), fmt(st$ci[2], u), st$ny, yr_word())
+            else if (!is.null(st)) sprintf(" (no CI: %d %s)", st$ny, sub("s$", "", yr_word())) else ""
+      qs <- if (!is.null(st) && st$n) sprintf("; quantiles 10%% %s, 25%% %s, median %s, 75%% %s, 90%% %s (%s square-months)",
+                                              fmt(st$q[1]), fmt(st$q[2]), fmt(st$q[3]), fmt(st$q[4]), fmt(st$q[5], u), format(st$n, big.mark = ",")) else ""
+      df <- if (is_ref[k] || !is.finite(ref$v)) "" else { d <- t$v - ref$v; pc <- if (ref$v != 0) 100 * d / abs(ref$v) else NA
+        sprintf("; %s%s from %s%s", if (d > 0) "+" else if (d < 0) "−" else "", fmt(abs(d), u), row_label(ref, mp),
+                if (is.finite(pc) && !isTRUE(L$static)) sprintf(" (%s%s%%)", if (pc > 0) "+" else if (pc < 0) "−" else "", fmt(abs(pc))) else "") }
+      sprintf("%smean %s%s%s%s.", head, fmt(t$v, u), ci, qs, df) }, "")
     first <- if (length(others)) others[[1]] else ref; fref <- ref_of(first)
     v <- if (length(others)) first$v - fref$v else ref$v
     x <- vapply(rows, `[[`, 0, "v"); x <- x[is.finite(x)]
@@ -2025,29 +2075,49 @@ server <- function(input, output, session) {
   chart_id <- reactive({ ids <- cmp_ids(); v <- chart_pick(); if (length(v) && v %in% ids) v else ids[1] })
   cmp_result <- reactive(cmp_results()[[chart_id()]])
   answer_ui <- function(r) {
-    sp <- switch(input$cmp_split %||% "season", season = " Each season uses only its own months of the period.", month = " Each month uses only that month of the period's years.", "")
-    div(class = "cmp-answer", div(class = "cmp-answer-head", r$layer$label),
-        div(class = "small text-muted mb-1", sprintf("Each value is %s (%s).%s", value_how(r$layer), r$layer$units, sp)),
-        tags$ul(lapply(r$lines, tags$li)), if (!is.null(r$summary)) div(class = "small text-muted", r$summary))
+    sp <- switch(input$cmp_split %||% "season", season = " Seasons: winter Dec–Feb, spring Mar–May, summer Jun–Aug, autumn Sep–Nov, each using only its months in the period.",
+                 month = " Each month uses only that month of the period's years.", "")
+    div(class = "cmp-answer-head2", tags$b(sprintf("%s (%s)", r$layer$label, r$units)),
+        span(class = "small text-muted", sp))
   }
+  # One row per place (and period) within each season or month: the mean with its 95% CI over years, the quantiles
+  # of the square-month values, and the difference from the reference (the first place picked).
   table_ui <- function(r) {
-    u <- r$units; split <- any(nzchar(vapply(r$rows, `[[`, "", "part")))
-    vv <- vapply(r$rows, `[[`, 0, "v"); pp <- vapply(r$rows, `[[`, "", "part")
-    ord <- order(match(pp, unique(pp)), -ifelse(is.finite(vv), vv, -Inf))
-    body <- lapply(ord, function(i) { t <- r$rows[[i]]; is_ref <- r$is_ref[i]; ref <- r$ref_of(t)
+    u <- r$units; mp <- length(input$cmp_per) > 1
+    pp <- vapply(r$rows, `[[`, "", "part"); split <- any(nzchar(pp))
+    ref1 <- r$rows[[r$ref]]; nref <- row_label(ref1, mp)
+    n_col <- 10 + mp
+    na <- function(x, uu = NULL) if (is.finite(x)) fmt(x, uu) else "–"
+    rowtr <- function(i) { t <- r$rows[[i]]; st <- t$st; is_ref <- r$is_ref[i]; ref <- r$ref_of(t)
       d <- t$v - ref$v; pc <- if (is.finite(ref$v) && ref$v != 0) 100 * d / abs(ref$v) else NA
+      q <- if (!is.null(st)) st$q else rep(NA_real_, 5)
       tags$tr(class = if (is_ref) "ref-row",
-        if (split) tags$td(t$part),
-        tags$td(span(class = "dot", style = sprintf("background:%s", t$col)), t$label), tags$td(t$period),
-        tags$td(class = "num", fmt(t$v, u)),
-        tags$td(class = "num", if (is_ref) span(class = "ref-tag", if (sum(pp == t$part) > 1) "highest" else "") else if (is.finite(d)) sprintf("%s%s", if (d > 0) "+" else if (d < 0) "−" else "", fmt(abs(d), u)) else "–"),
-        tags$td(class = "num", if (is_ref || !is.finite(pc)) "" else sprintf("%s%s%%", if (pc > 0) "+" else if (pc < 0) "−" else "", fmt(abs(pc)))),
-        tags$td(class = "num spread", title = if (!is.null(t$st) && t$st$n) trimws(spread_text(t, u)) else NULL,
-                if (!is.null(t$st) && t$st$n) sprintf("%s–%s", fmt(t$st$q[2]), fmt(t$st$q[4])) else "–"))
-    })
-    tags$table(class = "table table-sm cmp-tbl", tags$thead(tags$tr(lapply(c(if (split) switch(input$cmp_split, season = "Season", month = "Month"),
-                                                                             "Place", "When", "Value", "Below the highest", "%", "Middle 50%"), tags$th))),
-               tags$tbody(body))
+        tags$td(class = "place", span(class = "dot", style = sprintf("background:%s", t$col)), t$label),
+        if (mp) tags$td(t$period),
+        tags$td(class = "num mean", na(t$v)),
+        tags$td(class = "num ci", if (!is.null(st) && all(is.finite(st$ci))) sprintf("%s to %s", fmt(st$ci[1]), fmt(st$ci[2])) else "–"),
+        lapply(q, function(x) tags$td(class = "num q", na(x))),
+        tags$td(class = "num n", if (!is.null(st)) sprintf("%d · %s", st$ny, format(st$n, big.mark = ",")) else "–"),
+        tags$td(class = "num", if (is_ref) span(class = "ref-tag", "reference") else if (is.finite(d))
+          sprintf("%s%s%s", if (d > 0) "+" else if (d < 0) "−" else "", fmt(abs(d)),
+                  if (is.finite(pc) && !isTRUE(r$layer$static)) sprintf(" (%s%s%%)", if (pc > 0) "+" else if (pc < 0) "−" else "", fmt(abs(pc))) else "") else "–"))
+    }
+    body <- unlist(lapply(unique(pp), function(p) { j <- which(pp == p); j <- j[order(!r$is_ref[j])]
+      c(if (split) list(tags$tr(class = "grp", tags$td(colspan = n_col, p))), lapply(j, rowtr)) }), recursive = FALSE)
+    div(class = "table-responsive",
+      tags$table(class = "table table-sm cmp-stats",
+        tags$thead(
+          tags$tr(tags$th(rowspan = 2, "Place"), if (mp) tags$th(rowspan = 2, "Period"),
+                  tags$th(rowspan = 2, class = "num", sprintf("Mean (%s)", u)), tags$th(rowspan = 2, class = "num", "95% CI"),
+                  tags$th(colspan = 5, class = "num grp-h", "Quantiles of square-month values"),
+                  tags$th(rowspan = 2, class = "num", title = sprintf("%s with data · square-months with data", yr_word()), sprintf("n (%s · sq-mo)", sub("season-", "", yr_word()))),
+                  tags$th(rowspan = 2, class = "num", sprintf("Difference from %s", nref))),
+          tags$tr(lapply(c("10%", "25%", "50%", "75%", "90%"), function(x) tags$th(class = "num", x)))),
+        tags$tbody(body)),
+      div(class = "small text-muted cmp-foot",
+          sprintf("Mean: pooled over the place's squares and the period's months. 95%% CI: from the spread of the place's value across its %s (t interval; each counts as one sample); – with fewer than two. ", yr_word()),
+          sprintf("Quantiles: of the values in each %s square and month, so they describe the spread across the place, not the uncertainty of the mean. ", CELL_TEXT),
+          sprintf("Differences are from %s in the same %s.", nref, if (split) tolower(switch(input$cmp_split, season = "season", month = "month")) else "period")))
   }
   # Does the difference hold from year to year? Each year is one sample: the row and its reference are computed for
   # every year (season-years when broken down by season, so a winter runs December to February). Same period: the
@@ -2103,7 +2173,8 @@ server <- function(input, output, session) {
     if (!length(things)) return(div(class = "small text-muted", "Pick at least one place above to get an answer."))
     if (!length(per) && !all(startsWith(things, "S:"))) return(div(class = "small text-muted", "Pick at least one period above to get an answer."))
     lapply(cmp_results(), function(r)
-      div(class = "cmp-block", bslib::layout_columns(col_widths = c(7, 5), div(answer_ui(r), sure_ui(r)), table_ui(r))))
+      div(class = "cmp-block", answer_ui(r), table_ui(r),
+          tags$details(class = "cmp-sure-fold", tags$summary("Does each difference hold year to year?"), sure_ui(r))))
   })
   output$cmp_chart_var_ui <- renderUI({
     ids <- cmp_ids(); if (length(ids) < 2) return(NULL); AL <- all_layers()
@@ -2114,7 +2185,10 @@ server <- function(input, output, session) {
   # The answer drawn six ways, picked above the chart: values, dots, differences from the reference, the spread over
   # the squares of each place, the calendar months of each period, and year by year. A broken-down answer puts the
   # seasons or months along the x axis.
-  output$cmp_plot <- plotly::renderPlotly({
+  # The charts in Analyze data's chart box, drawn in the colour scheme picked at the box's top right.
+  render_chart <- function(expr) { e <- substitute(expr); env <- parent.frame()
+    plotly::renderPlotly(recolor(eval(e, env), input$chart_pal)) }
+  output$cmp_plot <- render_chart({
     r <- cmp_result(); rows <- r$rows; mp <- length(input$cmp_per) > 1; u <- r$units; L <- r$layer; kind <- input$cmp_chart %||% "bars"
     split <- any(nzchar(vapply(rows, `[[`, "", "part")))
     series <- unique(vapply(rows, row_key, ""))   # one trace per place and period
@@ -2138,7 +2212,7 @@ server <- function(input, output, session) {
       }
       if (!split && !mp) lay$xaxis <- list(categoryorder = "array", categoryarray = unique(vapply(rows, nm, "")))
       if (split) lay$xaxis <- list(categoryorder = "array", categoryarray = vapply(cmp_parts(), `[[`, "", "name"))
-      if (kind == "diff") lay$yaxis <- list(title = paste0("Difference from the highest (", u, ")"), zeroline = TRUE, zerolinewidth = 2)
+      if (kind == "diff") lay$yaxis <- list(title = paste0("Difference from the reference (", u, ")"), zeroline = TRUE, zerolinewidth = 2)
       lay$barmode <- "group"
     } else if (kind == "spread") {   # every square of the place (at the sidebar's square size) over the row's months
       b <- blk()
@@ -2271,7 +2345,7 @@ server <- function(input, output, session) {
     if (any(empty)) div(class = "small text-danger mb-1", sprintf("Not marked yet: %s. Mark it on the map above.", paste(vapply(g[empty], `[[`, "", "name"), collapse = ", ")))
   })
   output$ml_plot_ui <- renderUI(if (length(input$ml_layers) && length(input$ml_areas)) plotly::plotlyOutput("ml_plot", height = sprintf("%dpx", 90 + 230 * max(1, length(input$ml_layers)))))
-  output$ml_plot <- plotly::renderPlotly({
+  output$ml_plot <- render_chart({
     ids <- intersect(input$ml_layers, names(all_layers())); req(length(ids) > 0); groups <- ml_groups(); q <- ml_q()
     AL <- all_layers(); view <- input$ml_view
     panels <- lapply(seq_along(ids), function(j) {
@@ -2570,7 +2644,7 @@ server <- function(input, output, session) {
                  when = sprintf("%s %d", SEASON_NAMES[a$s], a$sy))
     }
   }
-  output$ts_plot <- plotly::renderPlotly({
+  output$ts_plot <- render_chart({
     L <- layer(); C <- layer_cube(); id <- input$layer
     if (isTRUE(L$static)) return(plotly::plotly_empty() |> plotly::layout(title = list(text = sprintf("%s does not change over time.", L$label), font = list(size = 13))))
     p <- plotly::plot_ly()
@@ -2597,7 +2671,7 @@ server <- function(input, output, session) {
   })
 
   # ---- Seasonal cycle -------------------------------------------------------------------------------------------
-  output$season_plot <- plotly::renderPlotly({
+  output$season_plot <- render_chart({
     L <- layer(); C <- layer_cube(); id <- input$layer
     if (isTRUE(L$static)) return(plotly::plotly_empty() |> plotly::layout(title = list(text = sprintf("%s does not change through the year.", L$label), font = list(size = 13))))
     yr <- M_YEAR >= input$years[1] & M_YEAR <= input$years[2]
@@ -2650,7 +2724,7 @@ server <- function(input, output, session) {
         names(BLOCK_SIZES)[BLOCK_SIZES == input$block], month_label(mon_sel()),
         if (length(region_list())) "inside the marked areas, colored by area" else "whole map; mark areas to split by area"))
   })
-  output$rel_plot <- plotly::renderPlotly({
+  output$rel_plot <- render_chart({
     R <- rel_data(); d <- copy(R$d); Lx <- R$Lx; Ly <- R$Ly
     req(nrow(d) > 0)
     cols <- c(REGION_COL, All = VIR[4])
