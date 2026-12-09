@@ -9,6 +9,11 @@ plankton samples and whale surveys can be averaged over chosen years and months,
 plotted against each other without writing code. This copy holds no data. Every layer comes from a data source the
 organization connects, described by a short connector file.
 
+![The Explore tab: monthly sea surface temperature from Copernicus GLORYS12, averaged over 2024–2025 on 1/12° squares across the Gulf of Maine](docs/figures/app-home.png)
+
+*Figure 1. The Explore tab with the sea surface temperature layer (Copernicus GLORYS12, all months of 2024–2025). Screenshot from
+a copy with sources connected; a new copy opens with no layers.*
+
 ## 2. Getting started
 
 ```
@@ -33,4 +38,4 @@ keep them up to date (Section 7). Example connector files for each kind of data 
 | `connectors/` | Connector files (`.yml`), one per data source; empty until a source is added |
 | `scripts/refresh_sources.R` | Rebuilds connected sources outside the app (on a schedule, or after large changes) |
 | `scripts/grid_to_csv.R` | Turns gridded environmental files (NetCDF, GeoTIFF) into a table a connector reads |
-| `docs/` | The setup guide and the example connectors |
+| `docs/` | The setup guide, the example connectors and the figures (`docs/figures/`) |
