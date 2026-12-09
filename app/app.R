@@ -55,6 +55,7 @@ CONN_DIR <- file.path(ROOT, "connectors")          # connector specs (YAML)
 CONN_OUT <- file.path(data_dir, "sources")         # built connector layers
 CONN_INBOX <- file.path(normalizePath(ROOT), "data", "incoming")  # files added through the app's form; a full path, so the
                                                                   # connector also works from scripts/refresh_sources.R
+HAS_NARWCR <- requireNamespace("narwcr", quietly = TRUE)   # survey cleaning in the form (R/connectors.R, clean_narwcr)
 CONN_EXT <- "\\.(csv|tsv|txt)$"                       # table files the form and folder connectors read
 CLOUD <- cloud_folders()                            # OneDrive, Google Drive, Dropbox, Box and network-share folders found here
 PREFS_FILE <- file.path(data_dir, "prefs.rds")      # this machine's choices kept between visits (where reports are saved)
@@ -106,6 +107,23 @@ guess_columns <- function(d, g) {
   idlike <- grepl("(^|_)(id|index|row|obs|n?r)$|^id", vals, ignore.case = TRUE)
   list(lon = lo$col, lat = la$col, date = dt$col, vals = vals, default = c(vals[!idlike], vals)[1], label = label, warn = warn,
        why = list(lon = lo$why, lat = la$why, date = dt$why))
+}
+
+# Survey columns (R/connectors.R, survey_layers) guessed from names, using the NARWC names and the aliases the narwcr
+# package accepts (narwcr::narwc_schema()). A table is taken for a survey when it has a species column and either a
+# distance or an effort column. Effort values follow narwcr (LEGTYPE 2, line transect) or, for LEGTYPE_BK, dsmfit
+# (1, 2 or 3), as in the Maine DMR build.
+guess_survey <- function(nm) {
+  f <- function(pats) { for (p in pats) { k <- grep(p, nm, ignore.case = TRUE, value = TRUE); if (length(k)) return(k[1]) }; NA_character_ }
+  sp <- f(c("^SPECCODE$", "^SPEC_?CODE$", "^species$", "^species_?code$", "species", "^taxon", "^spec$"))
+  nmc <- if (!is.na(sp) && grepl("code", sp, ignore.case = TRUE)) f(c("^species$", "common.?name", "^species_?name$")) else NA_character_
+  dist <- f(c("^TRKDIST", "^trk_?dist", "track_?dist", "^dist(ance)?(_m|_km|_nm)?$"))
+  units <- if (is.na(dist)) "m" else if (grepl("_?km$", dist, ignore.case = TRUE)) "km" else if (grepl("_?nmi?$", dist, ignore.case = TRUE)) "nmi" else "m"
+  eff <- f(c("^LEGTYPE_BK$", "^LEGTYPE$", "^leg_?type", "^on_?off", "^on_?effort$", "^effort$"))
+  ev <- if (is.na(eff)) character() else if (grepl("_BK$", eff, ignore.case = TRUE)) c("1", "2", "3") else if (grepl("legtype", eff, ignore.case = TRUE)) "2"
+        else c("1", "TRUE", "On", "on", "ON")
+  list(is = !is.na(sp) && (!is.na(dist) || !is.na(eff)), species = sp, names = nmc, number = f(c("^NUMBER$", "^group_?size$", "^num$", "^best$", "^count$")),
+       distance = dist, units = units, effort = eff, effort_values = ev, slat = f(c("^S_LAT$", "^sighting_?lat")), slon = f(c("^S_LONG?$", "^sighting_?lon")))
 }
 
 # ERDDAP products datamatch reads without an account (NOAA CoastWatch: MUR SST, VIIRS chlorophyll), for the form.
@@ -540,9 +558,12 @@ compare <- div(
           uiOutput("period_a"),
           sliderInput("years_b", span(span(class = "period-chip pb", "2"), "Period 2: years to compare with (same months as period 1)"),
                       min = min(YEARS), max = max(YEARS), value = c(min(YEARS), min(max(YEARS), min(YEARS) + 4)), step = 1, sep = "", width = "100%"),
-          radioButtons("mode", "Show on the step 1 map and in the values beside",
-                       c("Period 1" = "mean", "Period 1 minus the long-term average of the same months (anomaly)" = "anom",
-                         "Period 1 minus period 2 (change since period 2)" = "change"))),
+          radioButtons("mode", "What the Areas map and the area values show",
+                       c("Values in period 1" = "mean",
+                         "Difference from normal: period 1 minus the average of all years, same months (anomaly)" = "anom",
+                         "Change: period 1 minus period 2" = "change")),
+          div(class = "form-text mt-n2", "For example, for sea temperature: the mean in period 1; how much warmer or colder ",
+              "period 1 was than usual; or how much it warmed or cooled between period 2 and period 1.")),
         bslib::card(class = "results-card",
           bslib::card_header("Values in each area"),
           uiOutput("results_list"),
@@ -552,21 +573,20 @@ compare <- div(
     bslib::nav_panel(span(span(class = "step-no", "3"), "Compare"), value = "answer",
       bslib::card(class = "answer-card",
       div(class = "ask",
-            span(class = "ask-w", "Compare"), selectInput("cmp_layer", NULL, choices = NULL, width = "250px"),
+            span(class = "ask-w", "Compare"), selectInput("cmp_layer", NULL, choices = NULL, width = "340px"),
             span(class = "ask-w", "for"),
             selectizeInput("cmp_sel", NULL, choices = NULL, multiple = TRUE, width = "330px",
                            options = list(plugins = list("remove_button"), placeholder = "places: the whole map, areas, named places")),
             span(class = "ask-w", "in"),
             selectizeInput("cmp_per", NULL, choices = NULL, multiple = TRUE, width = "300px",
-                           options = list(plugins = list("remove_button"), placeholder = "periods")),
-            span(class = "ask-w", "against"), selectInput("cmp_ref", NULL, choices = NULL, width = "250px")),
+                           options = list(plugins = list("remove_button"), placeholder = "periods"))),
         radioButtons("cmp_split", "Break down by", c("Season" = "season", "Month" = "month", "Whole period" = "none"), inline = TRUE),
         bslib::layout_columns(col_widths = c(7, 5), div(uiOutput("cmp_out"), uiOutput("cmp_sure")), uiOutput("cmp_table")),
         uiOutput("src_cmp"),
         div(class = "d-flex flex-wrap gap-2 mt-1", actionButton("cmp_report", "＋ Add result to report", class = "btn-sm btn-outline-primary"))),
       bslib::navset_card_pill(id = "tabs", full_screen = TRUE,
         bslib::nav_panel("This comparison",
-          radioButtons("cmp_chart", NULL, c("Values" = "bars", "Dots" = "dots", "Difference from reference" = "diff",
+          radioButtons("cmp_chart", NULL, c("Values" = "bars", "Dots" = "dots", "Difference from the highest" = "diff",
                        "Spread across squares" = "spread", "Through the year" = "year_mon", "Year by year" = "years"), inline = TRUE),
           plotly::plotlyOutput("cmp_plot", height = 400), report_btn("cmp_plot")),
         bslib::nav_panel("Over time",
@@ -640,18 +660,18 @@ report_tab <- div(class = "container-lg py-3", style = "max-width: 1000px",
   uiOutput("rep_items"))
 
 data_tab <- div(class = "container-lg py-3",
-  bslib::card(bslib::card_header("Data sources"),
-    p(class = "small text-muted", "Where every layer comes from. The colored badge for each source appears next to the layer picker, on the map, and under each chart."),
+  bslib::card(bslib::card_header("Where each layer comes from"),
+    p(class = "small text-muted", "Every source behind the map's layers: those built into this app and those you added below. The colored badge for each source appears next to the layer picker, on the map, and under each chart."),
     uiOutput("sources_tbl")),
   bslib::card(bslib::card_header("Layers"), DT::DTOutput("layers_tbl", height = "auto", fill = FALSE)),   # grows with the layer list
-  bslib::card(bslib::card_header(class = "d-flex justify-content-between align-items-center", "Connected sources",
+  bslib::card(bslib::card_header(class = "d-flex justify-content-between align-items-center", "Sources you added",
                                   actionButton("conn_check", "Check for new data now", class = "btn-sm btn-outline-primary")),
-    p(class = "small text-muted", "Sources plugged in through connectors. The app checks each one every 30 seconds and rebuilds it ",
+    p(class = "small text-muted", "Sources added with the form below or a connector file: their status, and Remove. The app checks each one every 30 seconds and rebuilds it ",
       "when its data change: a file is saved again, a new file lands in a watched folder, or a web address serves a new version. ",
       "Connectors are YAML files in ", tags$code("connectors/"), "; add one with the form below or by writing the file (README, Section 7)."),
     uiOutput("conn_tbl")),
-  bslib::card(bslib::card_header("Add a data source"),
-    bslib::layout_columns(col_widths = c(5, 7),
+  bslib::card(class = "add-source", bslib::card_header("Add a data source"),
+    bslib::layout_columns(col_widths = c(7, 5),
       div(
         radioButtons("cs_type", "1. Where are the data?", c(
           "Upload files or a folder" = "upload",
@@ -745,7 +765,7 @@ data_tab <- div(class = "container-lg py-3",
         tags$label(class = "form-label fw-semibold", "2. Describe it"),
         textInput("cs_name", NULL, placeholder = "Name, e.g. Acoustic detections 2025"),
         textInput("cs_provider", NULL, placeholder = "Provider, e.g. Gulf of Maine Research Institute"),
-        radioButtons("cs_access", NULL, c("Public" = "public", "Private: keep on this machine" = "private"), inline = TRUE),
+        radioButtons("cs_access", NULL, c("Private: keep on this machine" = "private", "Public" = "public"), selected = "private", inline = TRUE),
         uiOutput("cs_priv_note"),
         tags$label(class = "form-label fw-semibold", "3. Columns and layers"),
         uiOutput("cs_cols"),
@@ -756,9 +776,9 @@ data_tab <- div(class = "container-lg py-3",
             tags$em("count records"), " adds a layer of how many records fall in each square and month, for detections or sightings."),
           p(class = "small text-muted", "Rates such as detections per hour, filters on rows, and log color scales are set in the ",
             "connector file below, which the form writes to ", tags$code("connectors/"), " and can be edited."),
-          tableOutput("cs_preview"),
+          div(class = "cs-preview", tableOutput("cs_preview")),
           tags$label(class = "form-label small fw-semibold", "Connector file"),
-          verbatimTextOutput("cs_yaml")))),
+          div(class = "cs-yaml", verbatimTextOutput("cs_yaml"))))),
   if (HAS_DMR || HAS_ECO) bslib::layout_columns(col_widths = c(6, 6),
     if (HAS_DMR) bslib::card(bslib::card_header("Maine DMR species"), DT::DTOutput("species_tbl")),
     if (HAS_ECO) bslib::card(bslib::card_header("EcoMon zooplankton taxa (tows on the map, 2003–2023)"), DT::DTOutput("taxa_tbl"))))
@@ -806,10 +826,11 @@ help_tab <- div(class = "container-lg py-3", style = "max-width: 900px",
               "of years with the same months. The map and values show period 1, its anomaly (period 1 minus the long-term mean ",
               "of the same months), or the change since period 2 (period 1 minus period 2). Beside it, one line per area gives its value."),
       tags$li(tags$b("Compare"), " (Compare places & times → 3 Compare). The question reads as a sentence: compare a layer for places in ",
-              "periods against a reference. The layer may differ from the map's, so whale hotspots can be compared by sea ",
+              "periods, and every place and period picked is compared with the others. The layer may differ from the map's, so whale hotspots can be compared by sea ",
               "temperature. Places include the marked areas and the region's named places. The answer is broken down by season ",
-              "(default) or by month, or given for the whole period, and set against the reference in words, a table and a chart. ",
-              "The chart can be switched between values, dots, differences from the reference, the spread across squares, the ",
+              "(default) or by month, or given for the whole period. Within each, the rows are ranked from highest down, each ",
+              "given as its difference from the highest, and every pair is checked year to year. ",
+              "The chart can be switched between values, dots, differences from the highest, the spread across squares, the ",
               "months through the year, and year by year."),
       tags$li(tags$b("Charts"), " (below the answer in 3 Compare). ", tags$em("Over time"), " and ", tags$em("Seasonal cycle"), " plot each area, ",
               tags$em("Layers & areas"), " draws up to four layers for several areas in one figure with the range of values ",
@@ -861,13 +882,20 @@ help_tab <- div(class = "container-lg py-3", style = "max-width: 900px",
 asset <- function(f) sprintf("%s?v=%d", f, as.integer(file.mtime(file.path("www", f))))
 
 ui <- bslib::page_navbar(
+  selected = "Explore",
   # The title with the whale diving below a wave line under it (whale.svg: C. H. Ross's right whale drawing).
   title = span(class = "brand", span(class = "brand-text", "Sea Data Explorer"),
     span(class = "brand-water", span(class = "sea-wide"),   # the sea: a wave line and water across the whole header
+      # A second whale under the tour button, rising toward the surface (outside the sea's fade, so it stays clear), with its bubbles above its head.
+      HTML('<svg class="whale-rise" viewBox="0 0 80 44" aria-hidden="true">
+      <g transform="translate(36 28) rotate(-24) translate(-26 -9.6)"><image href="whale.svg" width="52" height="19.1"/></g>
+      <circle cx="63" cy="11" r="1.3" fill="none" stroke="#e3eef9" stroke-opacity="0.7" stroke-width="0.6"/>
+      <circle cx="66" cy="6" r="1" fill="none" stroke="#e3eef9" stroke-opacity="0.6" stroke-width="0.55"/>
+      <circle cx="64.5" cy="1.8" r="0.7" fill="none" stroke="#e3eef9" stroke-opacity="0.5" stroke-width="0.5"/></svg>'),
       HTML('<svg class="brand-sea" viewBox="0 0 210 36" aria-hidden="true">
-      <g transform="translate(123 21) rotate(19) translate(-31 -11.4)"><image href="whale.svg" width="62" height="22.8"/></g>
-      <circle cx="144" cy="13" r="1.4" fill="none" stroke="#e3eef9" stroke-opacity="0.75" stroke-width="0.7"/>
-      <circle cx="141" cy="9.5" r="1" fill="none" stroke="#e3eef9" stroke-opacity="0.65" stroke-width="0.6"/></svg>'))), id = "nav",
+      <g transform="translate(123 24) rotate(19) translate(-31 -11.4)"><image href="whale.svg" width="62" height="22.8"/></g>
+      <circle cx="144" cy="16" r="1.4" fill="none" stroke="#e3eef9" stroke-opacity="0.75" stroke-width="0.7"/>
+      <circle cx="141" cy="12.5" r="1" fill="none" stroke="#e3eef9" stroke-opacity="0.65" stroke-width="0.6"/></svg>'))), id = "nav",
   window_title = "Sea Data Explorer",
   theme = bslib::bs_theme(version = 5, bg = "#ffffff", fg = "#1d1b2e", primary = VIR[3], secondary = "#6b6880",
                           success = VIR[5], info = VIR[4], warning = "#C9A800", danger = "#B3261E",
@@ -887,14 +915,32 @@ ui <- bslib::page_navbar(
      .brand {display: inline-flex; flex-direction: column; align-items: flex-start; color: #fff; font-weight: 700; letter-spacing: 0.01em; line-height: 1.1;}
      .navbar {overflow: hidden;}
      .brand-water {display: block;}
-     .brand-sea {width: 210px; height: 36px; margin: 0 0 -6px; display: block; position: relative; z-index: 1;}
-     .sea-wide {position: absolute; left: 0; right: 0; height: 64px; pointer-events: none; z-index: 0;
-       background: url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 240 10'%3E%3Cpath d='M0 6 C4.4 6 5.9 3.8 9.9 3.8 C13.6 3.8 16.3 6.5 22.0 6 C28.8 6 31.2 2.6 37.3 2.6 C43.1 2.6 47.2 6.8 56.0 6 C59.6 6 60.9 4.5 64.1 4.5 C67.2 4.5 69.3 6.4 74.0 6 C82.2 6 85.1 3.1 92.5 3.1 C99.4 3.1 104.3 6.7 115.0 6 C120.2 6 122.0 4.0 126.7 4.0 C131.1 4.0 134.2 6.5 141.0 6 C147.2 6 149.4 2.9 154.9 2.9 C160.2 2.9 163.9 6.8 172.0 6 C176.0 6 177.4 4.7 181.0 4.7 C184.4 4.7 186.8 6.3 192.0 6 C201.6 6 205.0 3.4 213.6 3.4 C221.8 3.4 227.5 6.7 240.0 6 V10 H0Z' fill='%23cfe4f6' fill-opacity='0.24'/%3E%3Cpath d='M0 6 C4.4 6 5.9 3.8 9.9 3.8 C13.6 3.8 16.3 6.5 22.0 6 C28.8 6 31.2 2.6 37.3 2.6 C43.1 2.6 47.2 6.8 56.0 6 C59.6 6 60.9 4.5 64.1 4.5 C67.2 4.5 69.3 6.4 74.0 6 C82.2 6 85.1 3.1 92.5 3.1 C99.4 3.1 104.3 6.7 115.0 6 C120.2 6 122.0 4.0 126.7 4.0 C131.1 4.0 134.2 6.5 141.0 6 C147.2 6 149.4 2.9 154.9 2.9 C160.2 2.9 163.9 6.8 172.0 6 C176.0 6 177.4 4.7 181.0 4.7 C184.4 4.7 186.8 6.3 192.0 6 C201.6 6 205.0 3.4 213.6 3.4 C221.8 3.4 227.5 6.7 240.0 6' fill='none' stroke='%23d7e6f5' stroke-width='1.2' stroke-opacity='0.8'/%3E%3C/svg%3E\") repeat-x 0 0 / 240px 10px,
-                   linear-gradient(to bottom, transparent 10px, rgba(207,228,246,0.24) 10px, rgba(207,228,246,0.03) 100%);
+     .brand-text {font-size: 1.6rem;}   /* header 1.28 times the navbar's default: title, whale and waves scaled together */
+     .navbar {padding-top: 0.75rem; padding-bottom: 2.4rem;}
+     .navbar .nav-link {font-size: 1.08rem;}
+     .brand-sea {width: 270px; height: 46px; margin: 0 0 -8px; overflow: visible; display: block; position: relative; z-index: 1;}
+     .sea-wide {position: absolute; left: 0; right: 0; height: 84px; pointer-events: none; z-index: 0;
+       /* one image for the wave line and the water under it: no seam between them */
+       background: url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 240 65.5' preserveAspectRatio='none'%3E%3Cdefs%3E%3ClinearGradient id='w' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0' stop-color='%23cfe4f6' stop-opacity='0.24'/%3E%3Cstop offset='1' stop-color='%23cfe4f6' stop-opacity='0.03'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M0 6 C4.4 6 5.9 3.8 9.9 3.8 C13.6 3.8 16.3 6.5 22.0 6 C28.8 6 31.2 2.6 37.3 2.6 C43.1 2.6 47.2 6.8 56.0 6 C59.6 6 60.9 4.5 64.1 4.5 C67.2 4.5 69.3 6.4 74.0 6 C82.2 6 85.1 3.1 92.5 3.1 C99.4 3.1 104.3 6.7 115.0 6 C120.2 6 122.0 4.0 126.7 4.0 C131.1 4.0 134.2 6.5 141.0 6 C147.2 6 149.4 2.9 154.9 2.9 C160.2 2.9 163.9 6.8 172.0 6 C176.0 6 177.4 4.7 181.0 4.7 C184.4 4.7 186.8 6.3 192.0 6 C201.6 6 205.0 3.4 213.6 3.4 C221.8 3.4 227.5 6.7 240.0 6 V65.5 H0Z' fill='url(%23w)'/%3E%3Cpath d='M0 6 C4.4 6 5.9 3.8 9.9 3.8 C13.6 3.8 16.3 6.5 22.0 6 C28.8 6 31.2 2.6 37.3 2.6 C43.1 2.6 47.2 6.8 56.0 6 C59.6 6 60.9 4.5 64.1 4.5 C67.2 4.5 69.3 6.4 74.0 6 C82.2 6 85.1 3.1 92.5 3.1 C99.4 3.1 104.3 6.7 115.0 6 C120.2 6 122.0 4.0 126.7 4.0 C131.1 4.0 134.2 6.5 141.0 6 C147.2 6 149.4 2.9 154.9 2.9 C160.2 2.9 163.9 6.8 172.0 6 C176.0 6 177.4 4.7 181.0 4.7 C184.4 4.7 186.8 6.3 192.0 6 C201.6 6 205.0 3.4 213.6 3.4 C221.8 3.4 227.5 6.7 240.0 6' fill='none' stroke='%23d7e6f5' stroke-width='1.2' stroke-opacity='0.8' vector-effect='non-scaling-stroke'/%3E%3C/svg%3E\") repeat-x 0 0 / 308px 84px;
        -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 45%, rgba(0,0,0,0.35) 100%);
                mask-image: linear-gradient(90deg, #000 0%, #000 45%, rgba(0,0,0,0.35) 100%);}
      .brand-text, .navbar-nav, .navbar .tour-start, .navbar-toggler {position: relative; z-index: 1;}
-     @media (min-width: 992px) {.navbar > .container-fluid {align-items: flex-start;} .navbar-nav {margin-top: -0.35rem;}}
+     /* Add a data source: inputs fill their column and rows wrap, so nothing spills into the preview beside it */
+     .add-source .shiny-input-container:not(.shiny-input-container-inline) {width: 100% !important; max-width: 100%;}
+     .add-source .d-flex.gap-2 {flex-wrap: wrap;}
+     .add-source .d-flex.gap-2 > div {flex: 1 1 10rem !important; min-width: 0;}
+     .add-source .survey-box {background: #fafaff;}
+     .add-source .cs-preview {overflow-x: auto; max-width: 100%;}
+     .add-source .cs-yaml pre {max-height: 460px; overflow: auto; white-space: pre; font-size: 0.78rem;}
+     .src-tbl td {overflow-wrap: break-word;}
+     .cell-more summary {cursor: pointer; white-space: nowrap; color: var(--bs-primary);}
+     .cell-more summary::marker {color: #9a98ad;}
+     .cell-more[open] .cell-more-body {font-size: 0.85em; margin-top: 0.2rem; max-width: 22rem;}
+     .whale-rise {position: absolute; right: 40px; top: 36px; z-index: 0; width: 136px; height: 75px;}   /* below the tour button */
+     .whale-rise image {filter: brightness(0.55) saturate(1.3);}   /* darker than the first: it sits on the light end of the header */
+     @media (max-width: 991.98px) {.whale-rise {right: 70px;}}
+     @media (max-width: 600px) {.whale-rise {display: none;}}   /* too narrow for two whales */
+     @media (min-width: 992px) {.navbar > .container-fluid {align-items: flex-start;} .navbar-nav {margin-top: -0.1rem;}}
      .brand-mark {width: 26px; height: 18px; border-radius: 4px;
                   background: linear-gradient(90deg, #440154 0 12.5%, #46337E 0 25%, #365C8D 0 37.5%, #277F8E 0 50%, #1FA187 0 62.5%, #4AC16D 0 75%, #9FDA3A 0 87.5%, #FDE725 0);
                   box-shadow: 0 0 0 2px rgba(255,255,255,0.85);}
@@ -927,11 +973,13 @@ ui <- bslib::page_navbar(
      .src-tbl td {vertical-align: top; font-size: 0.85rem; padding: 0.35rem 0.5rem;} .src-tbl th {font-size: 0.8rem;}
      .card-header .shiny-text-output {font-weight: 500;}
      .accordion-button {padding: 0.6rem 0.9rem;}"))),
+  # Tabs in the order of the work: the data in hand, then the map, the comparison, the report, and the help. The app
+  # opens on Explore (selected = below).
+  bslib::nav_panel("Data", data_tab),
   bslib::nav_panel("Explore", explore),
   bslib::nav_panel("Compare places & times", compare),
   bslib::nav_panel(span(.noWS = "inside", "Report", span(id = "rep_n", class = "shiny-text-output rep-count", .noWS = "outside")),
                    report_tab, value = "Report"),   # the count is its own badge: empty and space-free with no items
-  bslib::nav_panel("Data", data_tab),
   bslib::nav_panel("How to use", help_tab),
   bslib::nav_spacer(),
   bslib::nav_item(tags$button(id = "tour_start", type = "button", class = "btn btn-sm tour-start", "▶ Take the tour"))
@@ -973,7 +1021,7 @@ server <- function(input, output, session) {
     r <- tryCatch(refresh_sources(CONN_DIR, G, MONTHS, CONN_OUT, force = force, background = TRUE, root = ROOT), error = function(e) NULL)
     sig <- conn_sig()
     if (!identical(sig, last_sig)) { last_sig <<- sig; conns(load_conns())
-      ch <- if (!is.null(r)) r[action != "unchanged"] else NULL
+      ch <- if (!is.null(r) && "action" %in% names(r)) r[action != "unchanged"] else NULL   # no sources: an empty table
       if (length(ch) && nrow(ch)) showNotification(paste("Data sources changed:", paste(sprintf("%s (%s)", vapply(ch$id, function(i) conns()[[i]]$spec$name %||% i, ""),
                                                    c(built = "updated", fetching = "downloading", error = "error")[ch$action] %|NA|% ch$action), collapse = ", ")),
                                                    type = if (any(ch$action == "error")) "warning" else "message", duration = 6) }
@@ -1697,17 +1745,15 @@ server <- function(input, output, session) {
   row_key <- function(t) paste(t$key, t$pkey, sep = "|")
   row_label <- function(t, many_periods) if (many_periods || t$pkey == "s") sprintf("%s, %s", t$label, t$period) else t$label
   part_label <- function(t) if (nzchar(t$part)) sprintf("%s · ", t$part) else ""
-  observe({   # the reference: any place and period; the first by default
-    rows <- cmp_rows(); req(length(rows) > 0); mp <- length(input$cmp_per) > 1
-    ch <- setNames(vapply(rows, row_key, ""), vapply(rows, row_label, "", many_periods = mp)); ch <- ch[!duplicated(ch)]
-    cur <- isolate(input$cmp_ref); if (!length(ch)) return()
-    updateSelectInput(session, "cmp_ref", choices = as.list(ch), selected = if (length(cur) && cur %in% ch) cur else unname(ch[1]))
-  })
   cmp_result <- reactive({
     rows <- cmp_rows(); L <- all_layers()[[input$cmp_layer]]; u <- L$units; mp <- length(input$cmp_per) > 1
-    keys <- vapply(rows, row_key, ""); rk <- if ((input$cmp_ref %||% "") %in% keys) input$cmp_ref else keys[1]
-    parts <- vapply(rows, `[[`, "", "part"); is_ref <- keys == rk
-    # Each row is measured against the reference in the same season or month (a sighting: the part holding its month).
+    # Everything picked is compared with everything else. Within each season or month (or the whole period), the
+    # highest value is the yardstick: each other row is given as its difference from the highest, the table and the
+    # difference chart rank by it, and the year-to-year check takes every pair.
+    parts <- vapply(rows, `[[`, "", "part"); vals <- vapply(rows, `[[`, 0, "v"); is_ref <- logical(length(rows))
+    for (p in unique(parts)) { j <- which(parts == p); jj <- j[is.finite(vals[j])]
+      is_ref[if (length(jj)) jj[which.max(vals[jj])] else j[1]] <- TRUE }
+    # Each row is measured against the highest in the same season or month (a sighting: the part holding its month).
     ref_of <- function(t) { p <- t$part
       if (t$pkey == "s" && length(unique(parts)) > 1) { pp <- Filter(function(x) t$mon %in% x$months, cmp_parts()); p <- if (length(pp)) pp[[1]]$name else parts[1] }
       j <- which(is_ref & parts == p); if (length(j)) rows[[j[1]]] else rows[[which(is_ref)[1]]] }
@@ -1720,7 +1766,11 @@ server <- function(input, output, session) {
               row_label(ref, mp), fmt(ref$v, u), if (is.finite(pc) && !isTRUE(L$static)) sprintf(", %s%s%%", if (pc > 0) "+" else "−", fmt(abs(pc))) else "")
     }
     others <- rows[!is_ref]; ri <- which(is_ref)[1]; ref <- rows[[ri]]
-    lines <- if (length(others)) vapply(others, sentence, "") else vapply(rows, function(t) sprintf("%s%s: %s.", part_label(t), row_label(t, mp), fmt(t$v, u)), "")
+    ord <- order(match(parts, unique(parts)), -ifelse(is.finite(vals), vals, -Inf))   # by season or month, then highest first
+    lines <- vapply(ord, function(k) { t <- rows[[k]]
+      n_part <- sum(parts == t$part)
+      if (is_ref[k]) sprintf("%s%s: %s%s.", part_label(t), row_label(t, mp), fmt(t$v, u), if (n_part > 1 && is.finite(t$v)) ", the highest" else "")
+      else sentence(t) }, "")
     first <- if (length(others)) others[[1]] else ref; fref <- ref_of(first)
     v <- if (length(others)) first$v - fref$v else ref$v
     x <- vapply(rows, `[[`, 0, "v"); x <- x[is.finite(x)]
@@ -1745,17 +1795,19 @@ server <- function(input, output, session) {
   })
   output$cmp_table <- renderUI({
     r <- cmp_result(); u <- r$units; split <- any(nzchar(vapply(r$rows, `[[`, "", "part")))
-    body <- lapply(seq_along(r$rows), function(i) { t <- r$rows[[i]]; is_ref <- r$is_ref[i]; ref <- r$ref_of(t)
+    vv <- vapply(r$rows, `[[`, 0, "v"); pp <- vapply(r$rows, `[[`, "", "part")
+    ord <- order(match(pp, unique(pp)), -ifelse(is.finite(vv), vv, -Inf))
+    body <- lapply(ord, function(i) { t <- r$rows[[i]]; is_ref <- r$is_ref[i]; ref <- r$ref_of(t)
       d <- t$v - ref$v; pc <- if (is.finite(ref$v) && ref$v != 0) 100 * d / abs(ref$v) else NA
       tags$tr(class = if (is_ref) "ref-row",
         if (split) tags$td(t$part),
         tags$td(span(class = "dot", style = sprintf("background:%s", t$col)), t$label), tags$td(t$period),
         tags$td(class = "num", fmt(t$v, u)),
-        tags$td(class = "num", if (is_ref) span(class = "ref-tag", "reference") else if (is.finite(d)) sprintf("%s%s", if (d > 0) "+" else if (d < 0) "−" else "", fmt(abs(d), u)) else "–"),
+        tags$td(class = "num", if (is_ref) span(class = "ref-tag", if (sum(pp == t$part) > 1) "highest" else "") else if (is.finite(d)) sprintf("%s%s", if (d > 0) "+" else if (d < 0) "−" else "", fmt(abs(d), u)) else "–"),
         tags$td(class = "num", if (is_ref || !is.finite(pc)) "" else sprintf("%s%s%%", if (pc > 0) "+" else if (pc < 0) "−" else "", fmt(abs(pc)))))
     })
     tags$table(class = "table table-sm cmp-tbl", tags$thead(tags$tr(lapply(c(if (split) switch(input$cmp_split, season = "Season", month = "Month"),
-                                                                             "Place", "When", "Value", "Difference", "% difference"), tags$th))),
+                                                                             "Place", "When", "Value", "Below the highest", "%"), tags$th))),
                tags$tbody(body))
   })
   # Does the difference hold from year to year? Each year is one sample: the row and its reference are computed for
@@ -1769,7 +1821,7 @@ server <- function(input, output, session) {
     yv <- function(t) { if (!length(t$cells) || !length(t$idx)) return(numeric()); C <- cube(t$id); g <- grp[t$idx]
       v <- finish(L, rowsum(colSums(C$num[t$cells, t$idx, drop = FALSE]), g)[, 1], rowsum(colSums(C$den[t$cells, t$idx, drop = FALSE]), g)[, 1], min_den(t$id))
       setNames(v, sort(unique(g)))[is.finite(v)] }
-    one <- function(t) { ref <- r$ref_of(t); a <- yv(t); b <- yv(ref); lead <- sprintf("%s%s vs %s", part_label(t), row_label(t, mp), row_label(ref, mp))
+    one <- function(t, ref) { a <- yv(t); b <- yv(ref); lead <- sprintf("%s%s vs %s", part_label(t), row_label(t, mp), row_label(ref, mp))
       if (t$pkey == ref$pkey) {
         yrs <- intersect(names(a), names(b)); d <- a[yrs] - b[yrs]; n <- length(d)
         if (n < 3) return(list(cls = "unclear", txt = sprintf("%s: only %d year%s with data in both, too few to tell.", lead, n, if (n == 1) "" else "s")))
@@ -1785,16 +1837,22 @@ server <- function(input, output, session) {
              txt = sprintf("%s: years of %s (%d) against years of %s (%d); difference of means %s (95%% interval %s to %s).", lead,
                            t$period, length(a), ref$period, length(b), fmt(m, u), fmt(ci[1]), fmt(ci[2], u)))
       } }
-    others <- r$rows[!r$is_ref]; others <- Filter(function(t) length(t$cells) > 0, others)
-    if (!length(others)) return(NULL)
-    res <- lapply(others, one)
+    # Every pair within a season or month (or the whole period), the higher one first: up to 12 pairs.
+    rs <- Filter(function(t) length(t$cells) > 0, r$rows); pairs <- list()
+    for (p in unique(vapply(rs, `[[`, "", "part"))) { x <- Filter(function(t) t$part == p, rs)
+      x <- x[order(-vapply(x, function(t) if (is.finite(t$v)) t$v else -Inf, 0))]
+      if (length(x) > 1) for (i in seq_len(length(x) - 1)) for (j in (i + 1):length(x)) pairs[[length(pairs) + 1]] <- list(x[[j]], x[[i]]) }
+    if (!length(pairs)) return(NULL)
+    more_pairs <- length(pairs) > 12; pairs <- head(pairs, 12)
+    res <- lapply(pairs, function(pr) one(pr[[1]], pr[[2]]))
     badge <- c(every = "Holds every year", holds = "Clear difference", mostly = "Same way most years, not clear", unclear = "Not clear")
     lab <- function(x) badge[[x$cls]]
     div(class = "cmp-sure mt-2",
       div(class = "cmp-answer-head", "Does it hold year to year?"),
       tags$ul(class = "list-unstyled mb-1", lapply(res, function(x) tags$li(span(class = paste("sure-tag", if (x$cls == "every") "holds" else x$cls), lab(x)), " ", x$txt))),
       div(class = "small text-muted", "Each year counts as one sample. A difference is clear when its 95% interval does not include zero; ",
-          "with few years the interval is wide. Squares and months within a year are not counted separately, because neighbors are alike."))
+          "with few years the interval is wide. Squares and months within a year are not counted separately, because neighbors are alike.",
+          if (more_pairs) " Only the first 12 pairs are shown; pick fewer places or periods to see the rest."))
   })
   # The answer drawn six ways, picked above the chart: values, dots, differences from the reference, the spread over
   # the squares of each place, the calendar months of each period, and year by year. A broken-down answer puts the
@@ -1823,9 +1881,7 @@ server <- function(input, output, session) {
       }
       if (!split && !mp) lay$xaxis <- list(categoryorder = "array", categoryarray = unique(vapply(rows, nm, "")))
       if (split) lay$xaxis <- list(categoryorder = "array", categoryarray = vapply(cmp_parts(), `[[`, "", "name"))
-      if (kind == "diff") lay$yaxis <- list(title = paste("Difference from", nm(rows[[r$ref]]), paste0("(", u, ")")), zeroline = TRUE, zerolinewidth = 2)
-      rv <- rows[[r$ref]]$v
-      if (kind == "bars" && !split && is.finite(rv)) lay$shapes <- list(list(type = "line", xref = "paper", x0 = 0, x1 = 1, y0 = rv, y1 = rv, line = list(dash = "dash", color = "#1d1b2e", width = 1)))
+      if (kind == "diff") lay$yaxis <- list(title = paste0("Difference from the highest (", u, ")"), zeroline = TRUE, zerolinewidth = 2)
       lay$barmode <- "group"
     } else if (kind == "spread") {   # every square of the place (at the sidebar's square size) over the row's months
       b <- blk()
@@ -2258,7 +2314,9 @@ server <- function(input, output, session) {
     }
     shade <- list(type = "rect", xref = "x", yref = "paper", y0 = 0, y1 = 1, fillcolor = "rgba(120,120,120,0.12)", line = list(width = 0),
                   x0 = as.Date(paste0(input$years[1], "-01-01")), x1 = as.Date(paste0(input$years[2], "-12-31")))
-    rng <- if (startsWith(id, "dmr:")) c(as.Date("2024-01-01"), max(MONTHS) + 31) else range(MONTHS) + c(-31, 31)
+    # The x axis spans the months the layer has data in, so a source covering two years is not drawn in a corner of
+    # the whole 2003-to-now axis.
+    h <- layer_has(); rng <- (if (any(h)) range(MONTHS[h]) else range(MONTHS)) + c(-31, 31)
     p |> plotly::layout(shapes = list(shade), xaxis = list(title = "", range = rng),
                         yaxis = list(title = paste0(if (isTRUE(input$ts_anom)) "Anomaly, " else "", L$units), zeroline = isTRUE(input$ts_anom)),
                         legend = list(orientation = "h", y = -0.15), margin = list(t = 10))
@@ -2401,14 +2459,20 @@ server <- function(input, output, session) {
     DT::datatable(d, rownames = FALSE, class = "compact stripe",
                   options = list(dom = "t", paging = FALSE, language = list(emptyTable = "No layers yet. Connect a data source below and its layers are listed here.")))
   })
+  # Long cells of the source tables collapse to a one-line summary that opens on click, so a source with many layers
+  # (a survey: three per species) or a long path does not stretch the table down the page.
+  more <- function(summary, body) if (is.null(body) || !length(body) || identical(body, "")) NULL else
+    tags$details(class = "cell-more", tags$summary(summary), div(class = "cell-more-body", body))
+  layer_cell <- function(labs) { labs <- labs[nzchar(labs)]
+    if (length(labs) <= 2) paste(labs, collapse = "; ") else more(sprintf("%d layers", length(labs)), tags$ul(class = "mb-0 ps-3", lapply(labs, tags$li))) }
   output$sources_tbl <- renderUI({
     L <- all_layers(); lay_src <- vapply(L, function(l) l$src %||% "user", "")
     used <- unique(lay_src)
     rows <- lapply(used, function(k) { S <- src_info(k)
       tags$tr(tags$td(src_badge(k)), tags$td(S$provider), tags$td(S$what, if (nzchar(S$product)) div(class = "text-muted", S$product)),
-              tags$td(paste(sub("^[^:]+: ", "", vapply(L[lay_src == k], `[[`, "", "label")), collapse = "; ")),
+              tags$td(layer_cell(sub("^[^:]+: ", "", vapply(L[lay_src == k], `[[`, "", "label")))),
               tags$td(S$res), tags$td(style = "white-space:nowrap", S$dates), tags$td(if (k == "dmr" || isTRUE(S$private)) span(class = "text-danger", S$use) else S$use),
-              tags$td(class = "text-muted", S$file, if (!is.null(S$guide)) div(S$guide))) })
+              tags$td(class = "text-muted", more("Where", tagList(S$file, if (!is.null(S$guide)) div(S$guide))))) })
     if (!length(rows)) rows <- list(tags$tr(tags$td(colspan = 8, class = "text-muted", "No data sources connected yet.")))
     tags$table(class = "table table-sm src-tbl mb-0",
       tags$thead(tags$tr(lapply(c("Source", "Provider", "What it is", "Layers", "Resolution", "Dates", "Use", "Local copy"), tags$th))),
@@ -2424,7 +2488,7 @@ server <- function(input, output, session) {
   observeEvent(input$conn_check, { r <- conn_refresh(force = FALSE)
     nm <- function(id) conns()[[id]]$spec$name %||% id
     act <- c(unchanged = "no change", built = "updated", fetching = "downloading", error = "error")
-    showNotification(if (is.null(r) || !nrow(r)) "No connected sources yet. Add one below." else sprintf("Checked %d source%s: %s.", nrow(r), if (nrow(r) == 1) "" else "s",
+    showNotification(if (is.null(r) || !nrow(r)) "No sources added yet. Add one below." else sprintf("Checked %d source%s: %s.", nrow(r), if (nrow(r) == 1) "" else "s",
       paste(sprintf("%s (%s)", vapply(r$id, nm, ""), act[r$action] %|NA|% r$action), collapse = ", ")), duration = 6) })
   # Remove a connected source: its connector file is deleted (the next check removes its built layers). Uploaded
   # files are left where they are.
@@ -2441,12 +2505,12 @@ server <- function(input, output, session) {
     if (!length(B)) return(p(class = "text-muted small", "No connected sources yet."))
     rows <- lapply(B, function(b) { S <- src_info(paste0("c:", b$id)); sp <- b$spec
       tags$tr(tags$td(src_badge(paste0("c:", b$id))), tags$td(sp$name, div(class = "text-muted", sp$provider %||% "")),
-              tags$td(switch(b$status, ok = span(class = "text-success fw-semibold", "OK"), fetching = span(class = "text-primary fw-semibold", "Downloading"),
-                             span(class = "text-danger fw-semibold", "Error")),
-                      div(class = if (b$status == "error") "text-danger" else "text-muted", b$message)),
-              tags$td(paste(vapply(b$layers, function(l) l$meta$label %||% "", ""), collapse = "; ")),
+              tags$td(if (b$status == "ok") more(span(class = "text-success fw-semibold", "OK"), span(class = "text-muted", b$message))
+                      else tagList(if (b$status == "fetching") span(class = "text-primary fw-semibold", "Working") else span(class = "text-danger fw-semibold", "Error"),
+                                   div(class = if (b$status == "error") "text-danger" else "text-muted", b$message))),
+              tags$td(layer_cell(vapply(b$layers, function(l) l$meta$label %||% "", ""))),
               tags$td(style = "white-space:nowrap", S$dates), tags$td(style = "white-space:nowrap", format(b$built, "%d %b %H:%M")),
-              tags$td(class = "text-muted", sprintf("%s: %s", c(file = "File", folder = "Folder", url = "Web", server = "Server", datamatch = "Download", obis = "OBIS")[[sp$source$type]] %||% sp$source$type, S$file)),
+              tags$td(class = "text-muted", more(c(file = "File", folder = "Folder", url = "Web", server = "Server", datamatch = "Download", obis = "OBIS")[[sp$source$type]] %||% sp$source$type, S$file)),
               tags$td(if (isTRUE(S$private)) span(class = "text-danger", S$use) else S$use),
               tags$td(tags$button(type = "button", class = "btn btn-sm btn-link text-danger p-0", title = "Remove this source",
                                   onclick = send("conn_rm", sprintf("'%s'", b$id)), "Remove"))) })
@@ -2570,6 +2634,93 @@ server <- function(input, output, session) {
       else sprintf("%s (%s): %s records here in %s.", r$taxon[i], tolower(r$rank[i]), format(r$records[i], big.mark = ","),
                    paste(unique(input$cs_obis_years), collapse = "–")))))) })
 
+  # Private is the default for the organization's own data (uploads, folders, links, servers); downloads of public
+  # products (OBIS, ERDDAP, Copernicus Marine) start as public. Either can be changed before connecting.
+  observeEvent(input$cs_type, updateRadioButtons(session, "cs_access",
+    selected = if (input$cs_type %in% c("obis", "erddap", "datamatch")) "public" else "private"), ignoreInit = TRUE)
+
+  # ---- Survey tables (track and sightings): species against effort ----------------------------------------------
+  # The local files behind the form's choice, so a column's values can be counted over the whole table (the first
+  # rows of a survey track are often all track, with no sighting); other choices fall back to the form's sample.
+  cs_files <- reactive(switch(input$cs_type,
+    upload = , folder = { u <- cs_up(); if (is.null(u)) character() else u$datapath },
+    path = , cloud = { pth <- if (input$cs_type == "cloud") cloud_path() else path.expand(trimws(cs_path_d() %||% ""))
+                       if (dir.exists(pth)) list.files(pth, pattern = CONN_EXT, ignore.case = TRUE, full.names = TRUE) else if (file.exists(pth)) pth else character() },
+    character()))
+  col_counts <- function(k) { if (!nzchar(k %||% "")) return(NULL)
+    f <- cs_files(); x <- if (length(f)) unlist(lapply(f, function(p) tryCatch(fread(p, select = k, colClasses = "character", showProgress = FALSE)[[1]], error = function(e) NULL)))
+                      else as.character(cs_sample()[[k]])
+    x <- trimws(x); x <- x[!is.na(x) & nzchar(x) & x != "NA"]; if (!length(x)) return(NULL)
+    sort(table(x), decreasing = TRUE) }
+  sv_species <- reactive({ req(input$cs_sv_sp); n <- col_counts(input$cs_sv_sp); if (is.null(n)) return(NULL)
+    lab <- names(n)
+    if (nzchar(input$cs_sv_nm %||% "") && length(cs_files())) {   # codes: name each by its most common name
+      d <- rbindlist(lapply(cs_files(), function(p) fread(p, select = c(input$cs_sv_sp, input$cs_sv_nm), colClasses = "character", showProgress = FALSE)))
+      setnames(d, c("c", "n")); d <- d[!is.na(c) & nzchar(c) & !is.na(n) & nzchar(n), .N, by = .(c, n)][order(-N)][!duplicated(c)]
+      nn <- d$n[match(lab, d$c)]; lab <- ifelse(is.na(nn), lab, sprintf("%s (%s)", nn, lab))
+    }
+    list(codes = names(n), labels = sprintf("%s: %s sightings", lab, prettyNum(as.integer(n), big.mark = ","))) })
+  sv_platform <- function() { d <- cs_sample(); k <- grep("^platform$", names(d), ignore.case = TRUE, value = TRUE)[1]
+    if (is.na(k)) return("ship"); v <- tolower(paste(head(unique(na.omit(as.character(d[[k]]))), 5), collapse = " "))
+    if (grepl("air|plane|aerial", v)) "air" else "ship" }
+  sv_effort_vals <- reactive({ k <- input$cs_sv_eff; if (!nzchar(k %||% "")) return(NULL); col_counts(k) })
+  output$cs_sv_ui <- renderUI({
+    d <- cs_sample(); req(d); nm <- names(d); g <- guess_survey(nm); opt <- function(x) c("None" = "", nm)
+    tagList(
+      div(class = "form-text mb-2", "Each row is a position on the track; a row with a species is a sighting. The layers show, for each species, ",
+          "where it was seen against where the survey looked: ", tags$em("seen in surveyed squares"), " (0 where surveyed and not seen, ",
+          "empty where not surveyed), ", tags$em("animals per 100 km on effort"), ", and all its sightings; plus the survey effort itself."),
+      div(class = "d-flex gap-2",
+        div(style = "flex:1", selectInput("cs_sv_sp", "Species column", nm, g$species %|NA|% nm[1])),
+        div(style = "flex:1", selectInput("cs_sv_nm", "Species names (if the column holds codes)", opt(), g$names %|NA|% ""))),
+      uiOutput("cs_sv_list_ui"),
+      if (HAS_NARWCR) div(class = "mb-2",
+        checkboxInput("cs_sv_narwcr", tags$span(tags$b("Clean with narwcr first"), " (NARWC handbook columns, blanks in sea state and visibility filled, effort by the CETAP standard)"), FALSE),
+        conditionalPanel("input.cs_sv_narwcr",
+          div(class = "d-flex gap-2",
+            div(style = "flex:1", selectizeInput("cs_sv_n_leg", "LEGTYPE on effort", c("1", "2", "3", "4", "5"), selected = if (!is.na(g$effort) && grepl("_BK$", g$effort, ignore.case = TRUE)) c("1", "2", "3") else "2",
+                                               multiple = TRUE, options = list(plugins = list("remove_button")))),
+            div(style = "flex:0 0 7rem", numericInput("cs_sv_n_bf", "Beaufort at most", 3, min = 0, max = 12)),
+            div(style = "flex:0 0 8rem", numericInput("cs_sv_n_vis", "Visibility at least (nmi)", 2, min = 0, step = 0.5)),
+            div(style = "flex:0 0 8rem", selectInput("cs_sv_n_plat", "Platform", c("Ship (no altitude limit)" = "ship", "Aircraft (below 366 m)" = "air"),
+                                                     sv_platform()))),
+          div(class = "form-text", "narwcr's default is LEGTYPE 2 (line transect); the Maine DMR and dsmfit builds count 1, 2 and 3. ",
+              "Distance and effort then come from narwcr, so the two rows below are not used. Large files take a minute and are built in the background."))),
+      div(class = "d-flex gap-2",
+        div(style = "flex:1", selectInput("cs_sv_num", "Group size", c("None: 1 animal per sighting" = "", nm), g$number %|NA|% "")),
+        div(style = "flex:1", selectInput("cs_sv_dist", "Distance since the last position", c("None: no effort recorded" = "", nm), g$distance %|NA|% "")),
+        div(style = "flex:0 0 6rem", selectInput("cs_sv_units", "Units", c("m", "km", "nmi"), g$units))),
+      div(class = "d-flex gap-2",
+        div(style = "flex:1", selectInput("cs_sv_eff", "On-effort column", c("None: every row" = "", nm), g$effort %|NA|% "")),
+        div(style = "flex:1", uiOutput("cs_sv_effv_ui"))),
+      div(class = "d-flex gap-2",
+        div(style = "flex:1", selectInput("cs_sv_slat", "Sighting latitude (animal position)", c("None: use the track position" = "", nm), g$slat %|NA|% "")),
+        div(style = "flex:1", selectInput("cs_sv_slon", "Sighting longitude", c("None: use the track position" = "", nm), g$slon %|NA|% ""))),
+      div(class = "form-text", "Steps longer than 2 km are gaps in the track, not effort. Sightings count toward the rate and ",
+          tags$em("seen"), " only when made on effort; ", tags$em("sightings (all)"), " includes those off effort."))
+  })
+  output$cs_sv_list_ui <- renderUI({ x <- sv_species()
+    if (is.null(x)) return(div(class = "small text-danger mb-2", "No sightings in that column."))
+    selectizeInput("cs_sv_list", sprintf("Species to map (%d in the data, most seen first)", length(x$codes)), setNames(x$codes, x$labels),
+                   selected = head(x$codes, 3), multiple = TRUE, width = "100%", options = list(plugins = list("remove_button"))) })
+  output$cs_sv_effv_ui <- renderUI({ v <- sv_effort_vals(); if (is.null(v)) return(NULL)
+    g <- guess_survey(names(cs_sample())); sel <- intersect(if (identical(input$cs_sv_eff, g$effort)) g$effort_values else character(), names(v))
+    tip <- if (grepl("^LEGTYPE$", input$cs_sv_eff, ignore.case = TRUE)) "narwcr's default: 2 (line transect)"
+           else if (grepl("LEGTYPE_BK", input$cs_sv_eff, ignore.case = TRUE)) "1, 2 or 3, as in the Maine DMR and dsmfit builds" else "the values that mean on effort"
+    selectizeInput("cs_sv_effv", sprintf("On effort when it is (%s)", tip), setNames(names(v), sprintf("%s (%s rows)", names(v), prettyNum(as.integer(v), big.mark = ","))),
+                   selected = sel, multiple = TRUE, options = list(plugins = list("remove_button"))) })
+
+  # Read only a range of dates: the whole date column is read once to show the span the file covers.
+  cs_dr_span <- reactive({ req(isTRUE(input$cs_dr_on), nzchar(input$cs_date %||% "")); k <- input$cs_date
+    f <- cs_files(); x <- if (length(f)) unlist(lapply(f, function(p) tryCatch(as.character(fread(p, select = k, showProgress = FALSE)[[1]]), error = function(e) NULL)))
+                      else as.character(cs_sample()[[k]])
+    d <- tryCatch(parse_dates(x), error = function(e) NULL); if (is.null(d) || all(is.na(d))) NULL else range(d, na.rm = TRUE) })
+  output$cs_dr_ui <- renderUI({ r <- cs_dr_span()
+    if (is.null(r)) return(div(class = "small text-danger", "The dates in that column could not be read."))
+    tagList(dateRangeInput("cs_dr", NULL, start = r[1], end = r[2], min = r[1], max = r[2], width = "100%"),
+            div(class = "form-text", sprintf("The file covers %s to %s. Rows outside the range are dropped as soon as the file is read, before any cleaning.",
+                                             format(r[1], "%d %b %Y"), format(r[2], "%d %b %Y")))) })
+
   output$cs_cols <- renderUI({
     if (input$cs_type %in% c("datamatch", "erddap", "obis")) return(p(class = "small text-muted", "Not needed: downloaded records already have positions and dates."))
     d <- cs_sample()
@@ -2577,7 +2728,7 @@ server <- function(input, output, session) {
       else if (identical(input$cs_type, "path") && nzchar(trimws(input$cs_path %||% "")) && !file.exists(path.expand(trimws(input$cs_path))))
         span(class = "text-danger", "Nothing found at that path. Check it, or use Upload.")
       else "Point to the data above to see its columns."))
-    gs <- cs_guess(); nm <- names(d); ev <- function(k) div(class = "form-text mt-n2 mb-1", gs$why[[k]] %||% "")
+    gs <- cs_guess(); nm <- names(d); ev <- function(k) div(class = "form-text mt-n2 mb-1", gs$why[[k]] %||% ""); sv <- guess_survey(nm)
     tagList(
       p(class = "small mb-1", "Guessed from the column names and values; check each one."),
       if (length(gs$warn)) div(class = "alert alert-warning py-1 px-2 small", gs$warn),
@@ -2585,10 +2736,16 @@ server <- function(input, output, session) {
         div(style = "flex:1", selectInput("cs_lon", "Longitude", nm, gs$lon %|NA|% nm[1]), ev("lon")),
         div(style = "flex:1", selectInput("cs_lat", "Latitude", nm, gs$lat %|NA|% nm[min(2, length(nm))]), ev("lat")),
         div(style = "flex:1", selectInput("cs_date", "Date", c("None: does not change with time" = "", nm), gs$date %|NA|% ""), ev("date"))),
-      selectizeInput("cs_vals", "Map these values (one layer each)", gs$vals, selected = gs$default, multiple = TRUE,
-                     options = list(plugins = list("remove_button"))),
+      if (!identical(gs$date %|NA|% "", "")) div(class = "mb-2",
+        checkboxInput("cs_dr_on", "Read only a range of dates", FALSE),
+        conditionalPanel("input.cs_dr_on", uiOutput("cs_dr_ui"))),
+      div(class = "survey-box p-2 mb-2 rounded border",
+        checkboxInput("cs_sv", tags$span(tags$b("Survey with sightings and effort"), tags$span(class = "text-muted small", " marine mammals; NARWC format, as narwcr reads it")), sv$is),
+        conditionalPanel("input.cs_sv", uiOutput("cs_sv_ui"))),
+      selectizeInput("cs_vals", if (sv$is) "Also map these values (optional)" else "Map these values (one layer each)", gs$vals,
+                     selected = if (sv$is) NULL else gs$default, multiple = TRUE, options = list(plugins = list("remove_button"))),
       uiOutput("cs_val_labels"),
-      checkboxInput("cs_count", "Also map the number of records", !identical(gs$date %|NA|% "", "")))
+      checkboxInput("cs_count", "Also map the number of records (rows)", !sv$is && !identical(gs$date %|NA|% "", "")))
   })
   # A name and units for each value layer: suggested from the column, edited here, so a layer is not called "V3".
   output$cs_val_labels <- renderUI({ v <- input$cs_vals; gs <- cs_guess(); if (!length(v) || is.null(gs)) return(NULL)
@@ -2652,11 +2809,22 @@ server <- function(input, output, session) {
       lab <- trimws(input[[paste0("cs_vl_", i)]] %||% ""); un <- trimws(input[[paste0("cs_vu_", i)]] %||% "")
       list(id = tolower(gsub("[^A-Za-z0-9]+", "_", v)), label = if (nzchar(lab)) lab else v, units = un, stat = "mean", value = v) })
     if (isTRUE(input$cs_count)) lay <- c(lay, list(list(id = "records", label = "Number of records", units = "records", stat = "count")))
+    nz <- function(k) { v <- input[[k]] %||% ""; if (length(v) && nzchar(v[1])) v }
+    sv <- if (isTRUE(input$cs_sv) && !is.null(nz("cs_sv_sp")))
+      Filter(Negate(is.null), list(species = nz("cs_sv_sp"), names = nz("cs_sv_nm"), species_list = if (length(input$cs_sv_list)) as.list(input$cs_sv_list),
+           number = nz("cs_sv_num"), distance = nz("cs_sv_dist"), distance_units = if (!is.null(nz("cs_sv_dist"))) input$cs_sv_units,
+           on_effort = if (!is.null(nz("cs_sv_eff")) && length(input$cs_sv_effv)) setNames(list(as.list(input$cs_sv_effv)), input$cs_sv_eff),
+           sighting_lat = if (!is.null(nz("cs_sv_slat")) && !is.null(nz("cs_sv_slon"))) nz("cs_sv_slat"),
+           sighting_lon = if (!is.null(nz("cs_sv_slat")) && !is.null(nz("cs_sv_slon"))) nz("cs_sv_slon"),
+           clean = if (HAS_NARWCR && isTRUE(input$cs_sv_narwcr)) "narwcr",
+           narwcr = if (HAS_NARWCR && isTRUE(input$cs_sv_narwcr)) list(legtype = as.list(as.integer(input$cs_sv_n_leg %||% "2")), max_beaufort = input$cs_sv_n_bf %|NA|% 3,
+                                                                        min_visibility_nmi = input$cs_sv_n_vis %|NA|% 2, max_alt_m = if (identical(input$cs_sv_n_plat, "air")) 366 else NULL)))
     Filter(Negate(is.null), list(id = id, name = trimws(input$cs_name), short = trimws(input$cs_name), provider = trimws(input$cs_provider %||% ""),
          what = trimws(input$cs_name), access = input$cs_access,
          use = if (input$cs_access == "private") "Private: keep on this machine, do not share" else "Public",
          source = src, static = if (static) TRUE, columns = c(list(lat = input$cs_lat, lon = input$cs_lon), if (!static) list(date = input$cs_date)),
-         layers = lay))
+         dates = if (isTRUE(input$cs_dr_on) && length(input$cs_dr) == 2 && !anyNA(input$cs_dr)) list(from = format(input$cs_dr[1]), to = format(input$cs_dr[2])),
+         survey = sv, layers = lay))
   })
   output$cs_yaml <- renderText({ s <- tryCatch(cs_spec(), error = function(e) NULL)
     if (is.null(s)) "Point to the data and pick its columns to see the connector." else yaml::as.yaml(s) })
@@ -2680,13 +2848,14 @@ server <- function(input, output, session) {
       u <- cs_up(); file.copy(u$datapath, file.path(s$source$path, u$name), overwrite = TRUE)
     }
     path <- write_spec(s, CONN_DIR)
-    if (s$source$type %in% c("datamatch", "obis")) {   # long download: in a separate R process; the 30-second check loads the result
+    if (s$source$type %in% c("datamatch", "obis") || identical(s$survey$clean, "narwcr")) {   # long download or cleaning: in a separate R process; the 30-second check loads the result
       b <- tryCatch(build_in_background(path, G, MONTHS, CONN_OUT, source_fingerprint(read_spec(path)), ROOT), error = function(e) e)
       if (inherits(b, "error")) { cs_msg(div(class = "alert alert-danger py-2 small mt-2", sprintf("Saved connectors/%s.yml, but the download could not start: %s", s$id, conditionMessage(b)))); return() }
       last_sig <<- conn_sig(); conns(load_conns())
       cs_msg(div(class = "alert alert-info py-2 small mt-2", if (s$source$type == "obis") sprintf("Downloading '%s' from OBIS. ", s$name)
+                 else if (identical(s$survey$clean, "narwcr")) sprintf("Reading '%s' and cleaning it with narwcr. ", s$name)
                  else sprintf("Downloading '%s' with datamatch: %s. ", s$name, paste(unlist(s$source$vars), collapse = ", ")),
-        "The app stays usable; the layers appear in the layer list when the download finishes. Progress is under Connected sources above."))
+        "The app stays usable; the layers appear in the layer list when it finishes. Progress is under Sources you added, above."))
       return()
     }
     b <- build_source(path, G, MONTHS, CONN_OUT)

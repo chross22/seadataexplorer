@@ -93,10 +93,10 @@
       demo: () => setRadio("mode", "mean") },
     { target: () => q(".answer-card"), before: () => showStep("answer"), place: "top",
       title: "7. Compare",
-      text: "Read the question as a sentence: <i>Compare</i> a layer <i>for</i> places <i>in</i> periods <i>against</i> one of them. " +
+      text: "Read the question as a sentence: <i>Compare</i> a layer <i>for</i> places <i>in</i> periods, and everything picked is compared with everything else. " +
             "The layer need not be the one on the map: mark whale hotspots, then compare their sea temperature. Every place and " +
-            "period is set against the reference, season by season by default, in words and in a table, with a check of whether " +
-            "the difference holds year after year. The chart below draws it six ways." },
+            "period is ranked from highest down, season by season by default, in words and in a table, with a check of whether " +
+            "each pair's difference holds year after year. The chart below draws it six ways." },
     { target: tabsCard, before: () => showTab("Over time"), place: "top",
       title: "Over time and through the seasons",
       text: "Below the answer, the chart card: <b>This comparison</b> draws the answer; <b>Over time</b> plots each area month by month or season by season; tick <i>As anomaly</i> to see warm and cold " +
@@ -125,7 +125,7 @@
     { target: () => q('#nav a[data-value="Data"]'), place: "bottom",
       title: "7. Plug in your own data",
       text: "The <b>Data</b> tab lists every source, and <b>Add a data source</b> connects a file, a folder or a web address. " +
-            "Connected sources update on their own when their data change." },
+            "Sources you added update on their own when their data change." },
     { target: "#tour_start", place: "bottom",
       title: "That's the tour",
       text: "Start it again any time from here. The <b>How to use</b> tab has the same steps in writing." }

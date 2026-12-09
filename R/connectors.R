@@ -12,6 +12,9 @@
 #   count    1 per record           –                    number of records
 #   ratio    value                  `per` column         scale * sum(value) / sum(per), e.g. % or per-100-km rates
 #
+# A layer's optional `where` (column -> values) keeps only matching rows for that layer, so one table of sightings
+# gives one layer per species: where: {Species: [Humpback whale]}.
+#
 # A connector with `static: true` has no date column: a field that does not change with time, such as depth. Each
 # square's records are combined once and the value is shown in every month.
 #
@@ -77,7 +80,11 @@ check_spec <- function(s) {
     if (!is.null(src$bbox) && length(unlist(src$bbox)) != 4) e <- c(e, "source.bbox must be [west, south, east, north]")
   }
   if (!src$type %in% c("datamatch", "obis")) for (k in c("lat", "lon", if (!isTRUE(s$static)) "date")) if (is.null(s$columns[[k]])) e <- c(e, sprintf("columns.%s is missing", k))
-  if (!length(s$layers)) e <- c(e, "no layers")
+  if (!length(s$layers) && is.null(s$survey)) e <- c(e, "no layers")
+  if (!is.null(s$survey)) {
+    if (!nzchar(s$survey$species %||% "")) e <- c(e, "survey.species is missing (the species column)")
+    if (!is.null(s$survey$distance) && !(s$survey$distance_units %||% "m") %in% c("m", "km", "nmi")) e <- c(e, "survey.distance_units must be m, km or nmi")
+  }
   for (k in c("from", "to")) if (!is.null(s$dates[[k]]) && is.na(suppressWarnings(as.Date(as.character(s$dates[[k]]), "%Y-%m-%d"))))
     e <- c(e, sprintf("dates.%s must be a date, YYYY-MM-DD", k))
   for (L in s$layers) {
@@ -122,11 +129,20 @@ source_fingerprint <- function(s) {
   paste(c(basename(f), i$size, format(as.numeric(i$mtime))), collapse = "|")
 }
 
+# The columns a connector uses: positions, date, filters, and every layer's value, per and where columns. Only these
+# are read from a table, so a wide file (a survey track with 150 columns) is read in a fraction of the time and memory.
+spec_columns <- function(s) unique(as.character(unlist(c(s$columns[c("lat", "lon", "date")], names(s$filter),
+  lapply(s$layers, function(L) c(L$value, L$per, names(L$where))),
+  s$survey[c("species", "names", "number", "distance", "sighting_lat", "sighting_lon")], names(s$survey$on_effort)))))
+
 read_records <- function(s, grid = NULL) {
   src <- s$source
   if (src$type == "datamatch") return(fetch_datamatch(src, grid))
   if (src$type == "obis") return(fetch_obis(src, grid))
-  rd <- function(x) fread(x, showProgress = FALSE, sep = src$delimiter %||% "auto", na.strings = c("", "NA", "NaN"))
+  cols <- spec_columns(s)
+  if (identical(s$survey$clean, "narwcr")) { sc <- cols; cols <- function(h) unique(c(intersect(sc, h), narwcr_columns(h))) }   # the columns narwcr uses
+  rd <- function(x) { h <- names(fread(x, nrows = 0, sep = src$delimiter %||% "auto"))   # header only; missing columns are reported later
+    fread(x, showProgress = FALSE, sep = src$delimiter %||% "auto", na.strings = c("", "NA", "NaN"), select = if (is.function(cols)) cols(h) else intersect(cols, h)) }
   if (src$type == "url") {
     tmp <- tempfile(fileext = ".csv"); on.exit(unlink(tmp))
     curl::curl_download(direct_url(src$url), tmp, handle = curl::new_handle(timeout = 120))
@@ -275,6 +291,110 @@ fetch_obis <- function(src, grid, page = 10000L) {
   unique(d[, !"taxon"], by = "id")
 }
 
+# ---- Surveys with effort ------------------------------------------------------------------------------------------
+# A survey table (survey: in the spec) holds a ship or aircraft track, one row per position fix, with sightings in the
+# rows where the species column is filled, as in NARWC-format data read by the narwcr package (LEGTYPE, LEGSTAGE,
+# SPECCODE, NUMBER, TRKDIST) and in the Maine DMR exports. Fields:
+#
+#   species        column naming the species of a sighting (a code or a name); rows where it is empty are track only
+#   names          optional column of species names, used for labels when `species` holds codes
+#   species_list   which species get layers (default: the 6 seen most often)
+#   number         optional group-size column (missing or blank: 1 animal)
+#   distance       optional column of the distance travelled since the previous fix; distance_units m, km or nmi
+#   on_effort      column -> values marking rows on effort, e.g. {LEGTYPE: [2]} (narwcr's default) or
+#                  {LEGTYPE_BK: [1, 2, 3]} (dsmfit's, used for the Maine DMR build). Default: every row
+#   max_step_km    steps longer than this are gaps in the track, not effort (default 2)
+#   sighting_lat, sighting_lon   optional animal position (S_LAT, S_LONG); the fix position where these are blank
+#
+# Layers, with a distance column: survey effort (km on effort), and per species: seen in surveyed squares (the share
+# of square-months with effort in which the species was sighted on effort; 0 where surveyed and not seen, empty where
+# not surveyed), animals per 100 km on effort, and every sighting (count, on or off effort). Without a distance
+# column: sightings and animals per species, with no effort. docs/01-setup-and-data-sources.md, Section 6.3.
+survey_layers <- function(sv, d, cell, month, keep, keep_t, grid) {
+  n <- nrow(d); col <- function(k) { if (!k %in% names(d)) stop("column not found: ", k); d[[k]] }
+  sp <- trimws(as.character(col(sv$species))); has <- !is.na(sp) & nzchar(sp) & sp != "NA"
+  nm <- if (!is.null(sv$names)) trimws(as.character(col(sv$names))) else sp
+  cnt <- if (!is.null(sv$number)) suppressWarnings(as.numeric(col(sv$number))) else rep(1, n); cnt[is.na(cnt)] <- 1
+  on <- rep(TRUE, n)
+  for (k in names(sv$on_effort)) on <- on & as.character(col(k)) %in% as.character(unlist(sv$on_effort[[k]]))
+  scell <- cell
+  if (!is.null(sv$sighting_lat) && !is.null(sv$sighting_lon)) {
+    sc <- grid_cell(suppressWarnings(as.numeric(col(sv$sighting_lon))), suppressWarnings(as.numeric(col(sv$sighting_lat))), grid)
+    scell <- ifelse(is.na(sc), cell, sc)
+  }
+  sg <- data.table(cell = scell, month = month, sp = sp, name = nm, n = cnt, on = on)[has & keep_t & !is.na(scell)]
+  lst <- unlist(sv$species_list) %||% names(sort(table(sg$sp), decreasing = TRUE))[seq_len(min(6, uniqueN(sg$sp)))]
+  lab <- function(v) { x <- sg$name[sg$sp == v]; if (length(x)) names(sort(table(x), decreasing = TRUE))[1] else v }
+  slug <- function(x) gsub("^_|_$", "", gsub("[^a-z0-9]+", "_", tolower(x)))
+  out <- list()
+  eff <- NULL
+  if (!is.null(sv$distance)) {
+    km <- suppressWarnings(as.numeric(col(sv$distance))) * c(m = 1e-3, km = 1, nmi = 1.852)[[sv$distance_units %||% "m"]]
+    ok <- keep & on & !is.na(km) & km >= 0 & km <= (sv$max_step_km %||% 2)
+    eff <- data.table(cell = cell[ok], month = month[ok], km = km[ok])[, .(km = sum(km)), by = .(cell, month)][km > 0]
+    out$effort_km <- list(meta = list(id = "effort_km", label = "Survey effort (km on effort)", units = "km", stat = "sum"),
+                          table = eff[, .(cell, month, num = km, den = 0)])
+  }
+  for (v in lst) {
+    x <- sg[sp == v]; L <- lab(v); id <- slug(v)
+    if (!is.null(eff)) {
+      xo <- x[on == TRUE, .(s = .N, a = sum(n)), by = .(cell, month)]
+      m <- merge(eff, xo, by = c("cell", "month"), all.x = TRUE); m[is.na(s), `:=`(s = 0, a = 0)]
+      out[[paste0(id, "_seen")]] <- list(meta = list(id = paste0(id, "_seen"), label = paste0(L, ": seen in surveyed squares"),
+        units = "% of surveyed square-months", stat = "ratio", scale = 100), table = m[, .(cell, month, num = as.numeric(s > 0), den = 1)])
+      out[[paste0(id, "_rate")]] <- list(meta = list(id = paste0(id, "_rate"), label = paste0(L, ": animals per 100 km on effort"),
+        units = "animals per 100 km", stat = "ratio", scale = 100), table = m[, .(cell, month, num = a, den = km)])
+    } else
+      out[[paste0(id, "_animals")]] <- list(meta = list(id = paste0(id, "_animals"), label = paste0(L, ": animals"), units = "animals", stat = "sum"),
+        table = x[, .(num = sum(n), den = 0), by = .(cell, month)])
+    out[[paste0(id, "_sightings")]] <- list(meta = list(id = paste0(id, "_sightings"), label = paste0(L, ": sightings (all)"), units = "sightings", stat = "count"),
+      table = x[, .(num = as.numeric(.N), den = 0), by = .(cell, month)])
+  }
+  out
+}
+
+# Survey data cleaned with the narwcr package (survey.clean: narwcr) before mapping: read_narwc() puts the columns on
+# the NARWC handbook names and units, fill_narwc() fills survey-state columns left blank until they change (sea state,
+# visibility, glare; never a sighting), and flag_effort() marks each record on or off effort by the CETAP standard:
+# LEGTYPE in survey.narwcr.legtype (narwcr's default 2, line transect), Beaufort at most max_beaufort (3), visibility
+# at least min_visibility_nmi (2 nmi) and, for aircraft, altitude below max_alt_m (366 m; null for ships). Species
+# names, when the spec names a names column, are kept from the raw table, since narwcr keeps the code only. Returns the
+# cleaned table and the survey and column settings that point at narwcr's names (LATITUDE, SPECCODE, TRKDIST in m,
+# OnOff.Effort). Reference: Kenney (2023), the NARWC database guide; docs/01-setup-and-data-sources.md, Section 6.3.
+# The columns of a header that narwcr reads: those its own mapping renames (narwc_column_mapping() on a one-row table)
+# and those already spelled as a handbook name or alias, compared without case or separators. Reading only these keeps
+# a wide survey export (150 columns) to the twenty or so the cleaning uses.
+narwcr_columns <- function(h) {
+  if (!requireNamespace("narwcr", quietly = TRUE)) return(h)
+  one <- as.data.frame(setNames(rep(list(NA), length(h)), h))
+  m <- tryCatch(narwcr::narwc_column_mapping(suppressWarnings(narwcr::read_narwc(one, drop_missing_position = FALSE, quiet = TRUE))), error = function(e) NULL)
+  sch <- narwcr::narwc_schema(); norm <- function(x) toupper(gsub("[^A-Za-z0-9]", "", x))
+  known <- norm(c(sch$required, sch$optional, names(sch$aliases), "DATE"))
+  unique(c(m$original, h[norm(h) %in% known]))
+}
+
+clean_narwcr <- function(d, sv) {
+  if (!requireNamespace("narwcr", quietly = TRUE)) stop("survey.clean is narwcr, but the narwcr package is not installed")
+  o <- sv$narwcr %||% list()
+  nm_lookup <- NULL
+  if (!is.null(sv$names) && !is.null(sv$species) && all(c(sv$names, sv$species) %in% names(d))) {
+    z <- data.table(c = as.character(d[[sv$species]]), n = as.character(d[[sv$names]]))[!is.na(c) & nzchar(c) & !is.na(n) & nzchar(n)]
+    nm_lookup <- z[, .N, by = .(c, n)][order(-N)][!duplicated(c)]
+  }
+  x <- suppressWarnings(narwcr::read_narwc(as.data.frame(d), quiet = TRUE))
+  x <- narwcr::fill_narwc(x, quiet = TRUE)
+  nul <- function(k, def) if (k %in% names(o)) o[[k]] else def   # a null in the spec drops the criterion
+  x <- narwcr::flag_effort(x, max_beaufort = nul("max_beaufort", 3), max_alt_m = nul("max_alt_m", 366),
+                           min_visibility_nmi = nul("min_visibility_nmi", 2), legtype_on_effort = as.integer(unlist(o$legtype %||% 2L)))
+  x <- as.data.table(x)
+  if (!is.null(nm_lookup)) x[, SPECNAME := nm_lookup$n[match(as.character(SPECCODE), nm_lookup$c)]]
+  if (!"TRKDIST" %in% names(x)) stop("narwcr found no track distance (TRKDIST); the survey needs one for effort")
+  sv2 <- list(species = "SPECCODE", names = if (!is.null(nm_lookup)) "SPECNAME", species_list = sv$species_list, number = if ("NUMBER" %in% names(x)) "NUMBER",
+              distance = "TRKDIST", distance_units = "m", on_effort = list(OnOff.Effort = list(1L)), max_step_km = sv$max_step_km,
+              sighting_lat = if ("S_LAT" %in% names(x)) "S_LAT", sighting_lon = if ("S_LONG" %in% names(x)) "S_LONG", clean = "narwcr")
+  list(data = x, survey = Filter(Negate(is.null), sv2), columns = list(lat = "LATITUDE", lon = "LONGITUDE", date = "DATE"))
+}
+
 parse_dates <- function(x, fmt = NULL) {
   if (inherits(x, "Date")) return(x)
   if (inherits(x, "POSIXt")) return(as.Date(x))
@@ -318,26 +438,46 @@ build_source <- function(spec_path, grid, months, out_dir, fingerprint = NULL) {
       d <- d[as.character(d[[k]]) %in% as.character(unlist(s$filter[[k]]))]
     }
     cl <- if (s$source$type %in% c("datamatch", "obis")) list(lat = "lat", lon = "lon", date = "date") else s$columns
+    # The date range (dates: from / to) is applied as soon as the table is read, so later steps (narwcr's cleaning, a
+    # survey's effort) handle only the chosen dates: for a large archive, the years wanted out of decades.
+    if (!isTRUE(s$static) && length(s$dates) && !is.null(s$columns$date) && s$columns$date %in% names(d)) {
+      dd <- parse_dates(d[[s$columns$date]], s$columns$date_format); w <- rep(TRUE, nrow(d))
+      if (!is.null(s$dates$from)) w <- w & !is.na(dd) & dd >= as.Date(s$dates$from)
+      if (!is.null(s$dates$to)) w <- w & !is.na(dd) & dd <= as.Date(s$dates$to)
+      d <- d[w]; rm(dd)
+    }
+    svx <- s$survey   # the survey settings used, pointed at narwcr's column names after cleaning (the spec is kept as written)
+    if (identical(svx$clean, "narwcr")) { cn <- clean_narwcr(d, svx); d <- cn$data; svx <- cn$survey; cl <- cn$columns }
     static <- isTRUE(s$static)
     for (k in c(cl$lat, cl$lon, if (!static) cl$date)) if (!k %in% names(d)) stop("column not found: ", k)
     date <- if (static) rep(as.Date(NA), nrow(d)) else parse_dates(d[[cl$date]], cl$date_format)
     cell <- grid_cell(as.numeric(d[[cl$lon]]), as.numeric(d[[cl$lat]]), grid)
     month <- if (static) rep(1L, nrow(d)) else grid_month(date, months)   # static: one slot, shown in every month
-    keep <- !is.na(cell) & !is.na(month)
+    keep_t <- !is.na(month)
     # Optional date range (dates: from / to, YYYY-MM-DD), e.g. to keep only the publicly released years.
-    if (!static && !is.null(s$dates$from)) keep <- keep & !is.na(date) & date >= as.Date(s$dates$from)
-    if (!static && !is.null(s$dates$to)) keep <- keep & !is.na(date) & date <= as.Date(s$dates$to)
+    if (!static && !is.null(s$dates$from)) keep_t <- keep_t & !is.na(date) & date >= as.Date(s$dates$from)
+    if (!static && !is.null(s$dates$to)) keep_t <- keep_t & !is.na(date) & date <= as.Date(s$dates$to)
+    keep <- keep_t & !is.na(cell)
     layers <- lapply(s$layers, function(L) {
       num <- switch(L$stat, count = rep(1, nrow(d)), col_sum(d, L$value))
+      if (identical(L$stat, "sum") && !is.null(L$scale)) num <- num * L$scale   # the app shows sums as they are
       den <- switch(L$stat, mean = rep(1, nrow(d)), ratio = col_sum(d, L$per), rep(0, nrow(d)))
       ok <- keep & !is.na(num) & !is.na(den)
+      # where: column -> values, for this layer only, e.g. where: {Species: [Humpback whale]} for one species' sightings.
+      for (k in names(L$where)) { if (!k %in% names(d)) stop("column not found: ", k); ok <- ok & as.character(d[[k]]) %in% as.character(unlist(L$where[[k]])) }
       t <- data.table(cell = cell[ok], month = month[ok], num = num[ok], den = den[ok])[, .(num = sum(num), den = sum(den)), by = .(cell, month)]
       # OBIS: a square-month with records of other names only is left empty for this name, not shown as 0 (presence records).
       if (identical(s$source$type, "obis")) t <- t[num > 0]
       list(meta = L, table = t)
     })
     names(layers) <- vapply(s$layers, `[[`, "", "id")
-    list(id = s$id, spec = s, layers = layers, status = "ok", message = sprintf("%s of %s rows placed on the map", format(sum(keep), big.mark = ","), format(n_read, big.mark = ",")),
+    if (!is.null(svx)) layers <- c(layers, survey_layers(svx, d, cell, month, keep, keep_t, grid))
+    msg <- sprintf("%s of %s rows placed on the map", format(sum(keep), big.mark = ","), format(n_read, big.mark = ","))
+    if (!is.null(s$survey) && !is.null(layers$effort_km))   # a survey: effort and sightings, the figures a user checks
+      msg <- sprintf("%s%s km on effort; %s sightings of %d species mapped", if (identical(s$survey$clean, "narwcr")) "Cleaned with narwcr. " else "", format(round(sum(layers$effort_km$table$num)), big.mark = ","),
+                     format(sum(vapply(layers[grep("_sightings$", names(layers))], function(l) sum(l$table$num), 0)), big.mark = ","),
+                     length(grep("_sightings$", names(layers))))
+    list(id = s$id, spec = s, layers = layers, status = "ok", message = msg,
          n_read = n_read, n_placed = sum(keep), dates = if (!static && any(keep)) range(date[keep]) else NULL,
          fingerprint = fp, built = Sys.time())
   }, error = function(e) {
@@ -372,8 +512,8 @@ build_in_background <- function(spec_path, grid, months, out_dir, fingerprint, r
   pid <- sys::exec_background(file.path(R.home("bin"), "Rscript"), c("-e", code), std_out = log, std_err = log)
   p <- prev %||% list(id = s$id, spec = s, layers = list())
   p$spec <- s; p$status <- "fetching"; p$fingerprint <- fingerprint; p$built <- Sys.time(); p$pid <- pid; p$log <- log
-  p$message <- sprintf("Downloading %s (started %s). Layers appear when it finishes; large requests take a while.",
-                       if (identical(s$source$type, "obis")) "from OBIS" else "with datamatch", format(Sys.time(), "%H:%M"))
+  p$message <- sprintf("%s (started %s). Layers appear when it finishes; large requests take a while.",
+                       if (identical(s$source$type, "obis")) "Downloading from OBIS" else if (identical(s$survey$clean, "narwcr")) "Reading and cleaning with narwcr" else "Downloading with datamatch", format(Sys.time(), "%H:%M"))
   tmp <- paste0(out, ".tmp"); saveRDS(p, tmp); file.rename(tmp, out)
   invisible(p)
 }
@@ -400,6 +540,7 @@ refresh_sources <- function(conn_dir, grid, months, out_dir, force = FALSE, back
   ids <- tools::file_path_sans_ext(basename(specs))
   # Built sources whose spec was deleted are removed.
   for (f in setdiff(list.files(out_dir, pattern = "\\.rds$"), paste0(ids, ".rds"))) file.remove(file.path(out_dir, f))
+  if (!length(specs)) return(data.table(id = character(), action = character(), message = character()))   # none left (the last one removed)
   rbindlist(lapply(specs, function(p) {
     s <- tryCatch(read_spec(p), error = function(e) NULL)
     if (is.null(s)) return(data.table(id = basename(p), action = "error", message = "spec could not be read"))
@@ -413,7 +554,7 @@ refresh_sources <- function(conn_dir, grid, months, out_dir, force = FALSE, back
       return(data.table(id = s$id, action = "error", message = prev$message))
     }
     if (!force && !spec_changed && identical(fp, prev$fingerprint)) return(data.table(id = s$id, action = "unchanged", message = prev$message))
-    if (background && s$source$type %in% c("datamatch", "obis")) {
+    if (background && (s$source$type %in% c("datamatch", "obis") || identical(s$survey$clean, "narwcr"))) {
       r <- build_in_background(p, grid, months, out_dir, fp, root)
       return(data.table(id = s$id, action = "fetching", message = r$message))
     }
