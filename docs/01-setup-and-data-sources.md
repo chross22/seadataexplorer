@@ -118,7 +118,7 @@ place is offered by name in the Compare question and the chart place lists, grou
 
 Shapes in any coordinate system with a `.prj` (or a CRS in the file) are reprojected to longitude and latitude
 (WGS84). A shapefile without a `.prj` is read as longitude and latitude, with a warning. Tables are read as decimal
-degrees, WGS84, west of Greenwich negative. Shapes are read with the sf package (Reference 9); point-in-polygon tests
+degrees, WGS84, west of Greenwich negative. Shapes are read with the sf package (Reference 10); point-in-polygon tests
 are planar in longitude and latitude, which at this scale moves a boundary by well under one square.
 
 Before a set is kept, the dialog lists each place with its number of squares and its area in km². A place outside the
@@ -207,6 +207,7 @@ They are connected in one of two ways:
 |---|---|---|
 | Download with datamatch: Copernicus Marine | One of the 25 Copernicus Marine model and satellite variables; needs a free account | 6.1.1, 6.1.2 |
 | Download with datamatch: NOAA ERDDAP | Satellite sea surface temperature (MUR, from 2002) or chlorophyll (VIIRS); no account | 6.1.1 |
+| Download with datamatch: HYCOM | A second, independent ocean model (temperature, salinity, sea surface height, currents, at the surface and the bottom), 1994 to 2024; no account | 6.1.1 |
 | Convert files | The files are already on the computer, or come from another provider | 6.1.3 |
 
 Gridded fields are usually too large for the form's upload. Neither route uploads them.
@@ -261,6 +262,35 @@ layers:
 MUR measures the foundation temperature, below the daily warm skin, and is a gap-free analysis; a model's sea surface
 temperature is its top level. The two are related but not interchangeable. Datasets and their references are listed
 by `datamatch::erddap_datasets()`.
+
+The form's *Download: HYCOM ocean model (no account)* choice writes the HYCOM form. HYCOM + NCODA GOFS 3.1 [9] is read
+over OPeNDAP from tds.hycom.org with `datamatch::accessHYCOM()`. Its grid (0.08° in longitude, 0.04° in latitude) is
+finer than a 1/12° square, so the points in each square are averaged. HYCOM publishes instantaneous fields every three
+hours and no daily or monthly mean; a day is the 12:00 UTC snapshot, and a month is the mean of the days read
+(`step_days`, as for ERDDAP).
+
+```yaml
+source:
+  type: datamatch
+  service: hycom
+  archive: continuous        # GLBv53X: the 1994-2015 reanalysis only; continuous: then the operational runs to 2024-09-05
+  vars: [SST, BOTT, BOTS]    # names from datamatch::hycom_variables(): SST, SSS, BOTT, BOTS, SSH, UO, VO, UO_BOTTOM, VO_BOTTOM
+  years: 2015
+  step_days: 10
+layers:
+  - {id: sst, label: Sea surface temperature (HYCOM), units: °C, stat: mean, value: SST, palette: inferno}
+  - {id: bots, label: Bottom salinity (HYCOM), units: PSU, stat: mean, value: BOTS, palette: mako}
+```
+
+| Term | Meaning |
+|---|---|
+| Reanalysis (`GLBv53X`) | One run of the model over 1994 to 2015, internally consistent |
+| Operational runs | The model as it ran at the time, in a chain of shorter experiments to September 2024. With `archive: continuous` each day is read from the reanalysis where it reaches and from the earliest operational run after that; the change of run is a discontinuity in how values were made, and can show as a step in a series |
+| Snapshot | One instant of the model; on a tidal shelf a 12:00 UTC value is not the day's mean |
+
+HYCOM is a different model from Copernicus GLORYS12. Agreement between the two is evidence about a result that either
+alone is not; a HYCOM layer is labelled *(HYCOM)* so the two are never confused. HYCOM gives bottom salinity as a field,
+which GLORYS12 does not.
 
 No `columns` are given: the downloaded records have `lon`, `lat`, `date` and one column per variable. Variables from
 different Copernicus products (for example `SST` from the physics reanalysis and `CHL` from the ocean-colour product)
@@ -471,6 +501,7 @@ The Data tab's *Add a data source* form connects a source without editing files.
 | Server (SFTP, with an SSH key) | A file or folder on a server; *Look on the server* lists it and reads the columns from the first file (Section 6.6) |
 | Download: Copernicus Marine | Section 6.1.1; account setup, Section 6.1.2 |
 | Download: NOAA satellite, ERDDAP | Section 6.1.1; no account |
+| Download: HYCOM ocean model | Section 6.1.1; no account. Variables, model run (reanalysis only, or reanalysis then operational), years and the days read per month |
 | Download: OBIS species records | Section 6.7; no account. *Check OBIS* reports, for each name, whether OBIS knows it and how many records it holds over the map area and the chosen years |
 
 For tables, the columns are guessed and shown with the evidence for each guess, for the user to check. Longitude and
@@ -485,7 +516,7 @@ writes `connectors/<id>.yml` and builds it. Ratios, sums, filters, date ranges a
 that file.
 
 The access choice starts as *Private: keep on this machine* for uploads, folders, web addresses and servers, which
-usually hold the organization's own data, and as *Public* for the OBIS, ERDDAP and Copernicus Marine downloads. It is
+usually hold the organization's own data, and as *Public* for the OBIS, ERDDAP, HYCOM and Copernicus Marine downloads. It is
 changed in the form before *Connect this source*, or later in the connector's `access` and `use` fields.
 
 A connected source is removed with *Remove* in its row of the *Sources you added* table: its connector file is deleted
@@ -643,6 +674,8 @@ The copy was written with `scripts/make_template.sh` and checked on 2026-12-07:
 | Copernicus SST through datamatch, January and February 2024 | Equal to the original app's GLORYS12 build within 0.00007 °C on all 4,048 ocean cell-months |
 | Copernicus SST and mixed layer depth, 2024, from the form | Downloaded in the background in about 30 s; the app stayed usable; 24,936 cell-months placed; drawn on the map |
 | VIIRS chlorophyll through ERDDAP, 2024, every 10th day, from the form | Downloaded in the background in about 48 s; 12 months, 29,585 cell-months placed |
+| HYCOM through datamatch (2026-12-09): SST, bottom temperature and bottom salinity, 2015, every 10th day, `archive: continuous`, from the form | Downloaded in the background in about 2 minutes (37 days); 12 months, 23,388 rows on 1,949 squares; bottom salinity 25.2–35.4 PSU, whole-map mean 33.7 PSU; drawn on the map. July 2015 SST against Copernicus GLORYS12: correlation 0.83 across 1,937 squares, HYCOM 0.04 °C warmer on average |
+| HYCOM fetcher on single days (GLBv53X, July 2015; continuous, 1 July 2023) | 1/12° squares filled from the 0.08° × 0.04° grid; SST 10.8–22.3 °C (2015) and 11.3–22.1 °C (2023) |
 | A background download whose process has died | Shown as *Error* with the end of its log, not left as *Downloading* |
 | Cloud folder (2026-12-08): a stand-in OneDrive folder listed with `seadata.cloud_folders`, browsed two folders down, whole folder connected | 175 of 200 rows placed; layer drawn on the map; private-data warning shown |
 | Server: an SFTP server on 127.0.0.1 with a key, a folder of two files (one name with a space) | Listed and fetched; 175 of 200 rows placed; a third file added on the server was picked up by *Check for new data now* (239 rows); a wrong key gave "Permission denied (publickey)" |
@@ -683,5 +716,8 @@ The copy was written with `scripts/make_template.sh` and checked on 2026-12-07:
    Version 8. NARWC Reference Document 2023-01.
 8. Ross, C. H. narwcr: Read and Standardise North Atlantic Right Whale Consortium Survey Data. R package, version
    0.1.0. https://github.com/chross22/narwcr
-9. Pebesma, E. (2018). Simple Features for R: Standardized Support for Spatial Vector Data. The R Journal 10(1):439–446.
-   https://doi.org/10.32614/RJ-2018-009
+9. Chassignet, E. P., Hurlburt, H. E., Smedstad, O. M., Halliwell, G. R., Hogan, P. J., Wallcraft, A. J., Baraille, R.,
+   Bleck, R. (2007). The HYCOM (HYbrid Coordinate Ocean Model) data assimilative system. Journal of Marine Systems
+   65:60–83. https://doi.org/10.1016/j.jmarsys.2005.09.016
+10. Pebesma, E. (2018). Simple Features for R: Standardized Support for Spatial Vector Data. The R Journal 10(1):439–446.
+    https://doi.org/10.32614/RJ-2018-009

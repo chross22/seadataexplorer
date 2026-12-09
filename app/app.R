@@ -131,6 +131,9 @@ guess_survey <- function(nm) {
 ERD <- if (requireNamespace("datamatch", quietly = TRUE)) tryCatch(datamatch::erddap_datasets(), error = function(e) NULL)
 ERD_LABEL <- c(SST = "Sea surface temperature (satellite)", SST_ERROR = "SST analysis error (satellite)", ICE = "Sea ice fraction (satellite)",
                CHL = "Chlorophyll-a (satellite)")
+# HYCOM variables datamatch reads over OPeNDAP (no account), for the form.
+HY <- if (requireNamespace("datamatch", quietly = TRUE)) tryCatch(datamatch::hycom_variables(), error = function(e) NULL)
+HY_PAL <- c(SST = "inferno", BOTT = "inferno", SSS = "mako", BOTS = "mako", SSH = "mako")
 # Variables datamatch can download (Copernicus Marine), for the form; empty when datamatch is not installed.
 DM_VARS <- if (requireNamespace("datamatch", quietly = TRUE)) tryCatch(as.data.frame(datamatch::variable_dictionary()), error = function(e) NULL)
 DM_PAL <- c(SST = "inferno", BOTT = "inferno", SSS = "mako", BOTS = "mako", MLD = "mako", SSH = "mako", CHL = "viridis",
@@ -693,6 +696,7 @@ data_tab <- div(class = "container-lg py-3",
           "Server (SFTP, with an SSH key)" = "server",
           "Download: Copernicus Marine (free account)" = "datamatch",
           "Download: NOAA satellite, ERDDAP (no account)" = "erddap",
+          "Download: HYCOM ocean model (no account)" = "hycom",
           "Download: OBIS species records (no account)" = "obis")),
         conditionalPanel("input.cs_type == 'upload'",
           uiOutput("cs_up_inputs"),   # the file and folder pickers; drawn anew by Clear
@@ -756,6 +760,25 @@ data_tab <- div(class = "container-lg py-3",
                 "No account is needed. MUR sea surface temperature takes about 2 seconds a day downloaded (a year of every day: about ",
                 "12 minutes); VIIRS chlorophyll well under a second. The download runs in the background.")),
           div(class = "form-text mb-2", "Satellite SST is the temperature just below the surface skin and reads somewhat cooler than a model's top layer.")),
+        conditionalPanel("input.cs_type == 'hycom'",
+          if (is.null(HY)) div(class = "alert alert-warning py-2 small", "Needs the datamatch R package: ",
+                               tags$code('remotes::install_github("chross22/datamatch")'), ", then restart the app.")
+          else tagList(
+            checkboxGroupInput("cs_hy_vars", "Variables (one layer each, monthly mean)", selected = c("SST", "BOTT"),
+              setNames(names(HY), vapply(HY, function(v) sprintf("%s (%s)", v$label, sub("^degrees C$", "°C", v$units)), ""))),
+            radioButtons("cs_hy_arch", "Model run", c("Reanalysis only, 1994–2015 (one consistent run)" = "GLBv53X",
+                         "Reanalysis, then the operational runs to September 2024" = "continuous"), selected = "continuous"),
+            sliderInput("cs_hy_years", "Years", min = max(1994L, as.integer(format(min(MONTHS), "%Y"))), max = 2024L,
+                        value = c(2015L, 2015L), step = 1, sep = "", width = "100%"),
+            selectInput("cs_hy_step", "Days averaged into each month", c("Every day" = 1, "Every 3rd day" = 3, "Every 5th day (faster)" = 5,
+                        "Every 10th day (fastest)" = 10), selected = 5),
+            div(class = "form-text mb-2", "The HYCOM + NCODA ocean model (GOFS 3.1), read over OPeNDAP from tds.hycom.org with the ",
+                "datamatch package; no account. It is a different model from Copernicus GLORYS12, so its layers are a second, ",
+                "independent estimate, and it gives bottom salinity as a field. Each day is one 12:00 UTC snapshot, not a daily mean; ",
+                "the month is the mean of the days read. A day takes about 5 seconds, so a year at every 5th day takes about 6 minutes. ",
+                "After 2015 the values come from the operational runs, and the change of run can show as a step in the series. ",
+                "The download runs in the background."),
+            div(class = "form-text mb-2", dm_link("sources", "datamatch: choosing a data source")))),
         conditionalPanel("input.cs_type == 'obis'",
           selectizeInput("cs_obis_taxa", "Species or groups (scientific names)", NULL, multiple = TRUE, width = "100%",
                          options = list(create = TRUE, plugins = list("remove_button"), persist = FALSE,
@@ -954,10 +977,8 @@ ui <- bslib::page_navbar(
      .cell-more[open] .cell-more-body {font-size: 0.85em; margin-top: 0.2rem; max-width: 22rem;}
      .whale-rise {position: absolute; right: 40px; top: 65px; z-index: 0; width: 100px; height: 55px;}   /* its top bubble starts just below the selected tab's underline (62 px at 1280 px) */
      .whale-rise image {filter: brightness(0.92);}   /* slightly darker than the first, which sits nearer the wave */
-     /* it swims to sit under the selected tab (explorer.js) and faces the way it swims */
-     .whale-rise.swim-anim {transition: left 1.2s cubic-bezier(.45,.05,.35,1), transform 0.35s;}
-     .whale-rise.swim-left {transform: scaleX(-1);}
-     .whale-rise {transition: transform 0.35s;}
+     /* explorer.js moves it under the selected tab along a sine wave, facing the way it swims */
+     .whale-rise {transform-origin: 50% 50%; will-change: left, transform;}
      @media (max-width: 991.98px) {.whale-rise {right: 70px;}}
      @media (max-width: 600px) {.whale-rise {display: none;}}   /* too narrow for two whales */
      @media (min-width: 992px) {.navbar > .container-fluid {align-items: flex-start;} .navbar-nav {margin-top: -0.1rem;}}
@@ -1020,7 +1041,7 @@ server <- function(input, output, session) {
                   else if (identical(sp$source$type, "datamatch")) paste("datamatch:", paste(unlist(sp$source$vars), collapse = ", "))
                   else basename(sp$source$path %||% sp$source$url %||% ""),
         res = if (identical(sp$source$type, "datamatch")) sprintf("Downloaded fields averaged%s to %s squares, monthly",
-                    if (identical(sp$source$service, "erddap")) (if ((sp$source$step_days %||% 1) == 1) " (every day)" else sprintf(" (every %s day)", c("3" = "3rd", "5" = "5th", "10" = "10th")[as.character(sp$source$step_days)] %|NA|% paste0(sp$source$step_days, "th"))) else " or interpolated", CELL_TEXT)
+                    if (identical(sp$source$service, "erddap") || identical(sp$source$service, "hycom")) (if ((sp$source$step_days %||% 1) == 1) " (every day)" else sprintf(" (every %s day)", c("3" = "3rd", "5" = "5th", "10" = "10th")[as.character(sp$source$step_days)] %|NA|% paste0(sp$source$step_days, "th"))) else " or interpolated", CELL_TEXT)
               else if (identical(sp$source$type, "obis")) sprintf("Each OBIS occurrence record placed in its %s square, by the middle of its event date", CELL_TEXT)
               else sprintf("Each record placed in its %s square", CELL_TEXT),
         dates = if (isTRUE(sp$static)) "Does not change with time" else if (length(b$dates)) paste(format(b$dates, "%b %Y"), collapse = " – ") else "no data yet",
@@ -1028,7 +1049,7 @@ server <- function(input, output, session) {
         file = if (identical(sp$source$type, "server")) paste0(sp$source$host, ":", sp$source$path)
                else if (identical(sp$source$type, "obis")) sprintf("api.obis.org: %s, %s", paste(unlist(sp$source$taxa), collapse = ", "), paste(unique(range(unlist(sp$source$years))), collapse = "–"))
                else sp$source$path %||% sp$source$url %||%
-               sprintf("%s: %s, %s", if (identical(sp$source$service, "erddap")) paste("ERDDAP", sp$source$dataset) else "Copernicus Marine", paste(unlist(sp$source$vars), collapse = ", "), paste(unique(range(unlist(sp$source$years))), collapse = "–"))),
+               sprintf("%s: %s, %s", if (identical(sp$source$service, "erddap")) paste("ERDDAP", sp$source$dataset) else if (identical(sp$source$service, "hycom")) paste("HYCOM", sp$source$archive %||% "continuous") else "Copernicus Marine", paste(unlist(sp$source$vars), collapse = ", "), paste(unique(range(unlist(sp$source$years))), collapse = "–"))),
         envir = CONN_REG) }
     setNames(out, vapply(out, `[[`, "", "id"))
   }
@@ -2762,7 +2783,7 @@ server <- function(input, output, session) {
   # Private is the default for the organization's own data (uploads, folders, links, servers); downloads of public
   # products (OBIS, ERDDAP, Copernicus Marine) start as public. Either can be changed before connecting.
   observeEvent(input$cs_type, updateRadioButtons(session, "cs_access",
-    selected = if (input$cs_type %in% c("obis", "erddap", "datamatch")) "public" else "private"), ignoreInit = TRUE)
+    selected = if (input$cs_type %in% c("obis", "erddap", "hycom", "datamatch")) "public" else "private"), ignoreInit = TRUE)
 
   # ---- Survey tables (track and sightings): species against effort ----------------------------------------------
   # The local files behind the form's choice, so a column's values can be counted over the whole table (the first
@@ -2847,7 +2868,7 @@ server <- function(input, output, session) {
                                              format(r[1], "%d %b %Y"), format(r[2], "%d %b %Y")))) })
 
   output$cs_cols <- renderUI({
-    if (input$cs_type %in% c("datamatch", "erddap", "obis")) return(p(class = "small text-muted", "Not needed: downloaded records already have positions and dates."))
+    if (input$cs_type %in% c("datamatch", "erddap", "hycom", "obis")) return(p(class = "small text-muted", "Not needed: downloaded records already have positions and dates."))
     d <- cs_sample()
     if (is.null(d)) return(p(class = "small text-muted", if (identical(input$cs_type, "server")) "Press Look on the server to see the columns."
       else if (identical(input$cs_type, "path") && nzchar(trimws(input$cs_path %||% "")) && !file.exists(path.expand(trimws(input$cs_path))))
@@ -2886,6 +2907,7 @@ server <- function(input, output, session) {
     if (!nzchar(nm) && identical(input$cs_type, "datamatch") && length(input$cs_dm_vars)) nm <- paste(c("copernicus", input$cs_dm_vars), collapse = "_")
     if (!nzchar(nm) && identical(input$cs_type, "obis") && length(input$cs_obis_taxa)) nm <- paste(c("obis", input$cs_obis_taxa), collapse = "_")
     if (!nzchar(nm) && identical(input$cs_type, "erddap") && length(input$cs_erd_v)) nm <- paste(c("erddap", input$cs_erd_ds, input$cs_erd_v), collapse = "_")
+    if (!nzchar(nm) && identical(input$cs_type, "hycom") && length(input$cs_hy_vars)) nm <- paste(c("hycom", input$cs_hy_vars, input$cs_hy_years[1]), collapse = "_")
     n <- gsub("^_|_$", "", gsub("[^a-z0-9]+", "_", tolower(nm))); if (nzchar(n)) n else "new_source" })
   cs_spec <- reactive({
     if (identical(input$cs_type, "obis")) {
@@ -2910,6 +2932,19 @@ server <- function(input, output, session) {
                   layers = lapply(seq_along(v), function(i) list(id = tolower(v[i]), label = lab[i], units = sub("m3$", "m³", sub("^degrees C$", "°C", unname(D$units[v[i]]))),
                     stat = "mean", value = v[i], palette = if (v[i] == "CHL") "viridis" else if (v[i] == "ICE") "mako" else "inferno",
                     log = v[i] == "CHL"))))
+    }
+    if (identical(input$cs_type, "hycom")) {
+      v <- req(input$cs_hy_vars); y <- input$cs_hy_years; arch <- input$cs_hy_arch %||% "continuous"
+      lab <- paste(vapply(v, function(k) HY[[k]]$label, ""), "(HYCOM)")
+      nm <- if (nzchar(trimws(input$cs_name %||% ""))) trimws(input$cs_name) else paste("HYCOM:", paste(vapply(v, function(k) HY[[k]]$label, ""), collapse = ", "))
+      return(list(id = cs_id(), name = nm, short = nm, provider = if (nzchar(trimws(input$cs_provider %||% ""))) trimws(input$cs_provider) else "HYCOM consortium (tds.hycom.org), read with datamatch",
+                  what = if (arch == "GLBv53X") "HYCOM + NCODA GOFS 3.1 reanalysis (GLBv0.08 expt_53.X), 12:00 UTC snapshots"
+                         else "HYCOM + NCODA GOFS 3.1 reanalysis to 2015, then operational runs, 12:00 UTC snapshots",
+                  access = input$cs_access, use = if (input$cs_access == "private") "Private: keep on this machine, do not share" else "Public; cite HYCOM (Chassignet et al. 2007)",
+                  source = list(type = "datamatch", service = "hycom", archive = arch, vars = as.list(v),
+                                years = if (y[1] == y[2]) y[1] else as.list(y), step_days = as.integer(input$cs_hy_step)),
+                  layers = lapply(seq_along(v), function(i) list(id = tolower(v[i]), label = lab[i], units = sub("^degrees C$", "°C", HY[[v[i]]]$units),
+                    stat = "mean", value = v[i], palette = unname(HY_PAL[v[i]] %|NA|% "viridis")))))
     }
     if (identical(input$cs_type, "datamatch")) {
       v <- req(input$cs_dm_vars); y <- input$cs_dm_years; D <- DM_VARS[match(v, DM_VARS$name), ]
@@ -2960,6 +2995,7 @@ server <- function(input, output, session) {
     if (is.null(s)) { cs_msg(div(class = "alert alert-warning py-2 small mt-2", switch(input$cs_type,
       datamatch = if (is.null(DM_VARS)) "Install datamatch first (see the checklist above)." else "Pick at least one variable.",
       erddap = if (is.null(ERD)) "Install datamatch first (see the note above)." else "Pick at least one variable.",
+      hycom = if (is.null(HY)) "Install datamatch first (see the note above)." else "Pick at least one variable.",
       obis = "Type at least one scientific name and press Enter.",
       server = "Press Look on the server, then check the columns.",
       "Point to the data and check its columns first."))); return() }

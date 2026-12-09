@@ -28,9 +28,12 @@
 # A datamatch source (source.type: datamatch) downloads gridded environmental fields with the datamatch R package
 # (github.com/chross22/datamatch) over the region's bounding box and puts each month on the app grid, as
 # scripts/grid_to_csv.R does for files: averaged where the download is finer than the grid, interpolated where coarser.
-# service: copernicus (monthly Copernicus Marine products; needs an account) or erddap (daily NOAA satellite products
-# such as MUR SST and VIIRS chlorophyll; no account). ERDDAP days are fetched a few at a time and averaged into months,
-# optionally every step_days-th day only, so a year of daily data never has to fit in memory at once.
+# service: copernicus (monthly Copernicus Marine products; needs an account), erddap (daily NOAA satellite products
+# such as MUR SST and VIIRS chlorophyll; no account) or hycom (the HYCOM ocean model over OPeNDAP, 1994 to 2024; no
+# account). ERDDAP and HYCOM days are fetched a few at a time and averaged into months, optionally every step_days-th
+# day only, so a year of daily data never has to fit in memory at once. A HYCOM day is one snapshot (12:00 UTC), not a
+# daily mean; `archive` is GLBv53X (the 1994-2015 reanalysis, one consistent run) or continuous (the reanalysis, then
+# the operational runs to September 2024; the change of run is a seam in the series).
 # Nothing passes through the app's upload. Its records have the columns lon, lat, date and one column per variable,
 # so its spec needs no columns. It is fetched again only when the spec changes. docs/01-setup-and-data-sources.md,
 # Section 6.1.
@@ -69,7 +72,7 @@ check_spec <- function(s) {
   else if (src$type == "server" && (!nzchar(src$host %||% "") || !nzchar(src$path %||% ""))) e <- c(e, "a server source needs source.host (user@host) and source.path")
   else if (src$type == "datamatch") {
     if (!length(src$vars)) e <- c(e, "source.vars is missing (datamatch names such as SST; datamatch::variable_dictionary())")
-    if (!tolower(src$service %||% "copernicus") %in% c("copernicus", "erddap")) e <- c(e, "source.service must be copernicus or erddap")
+    if (!tolower(src$service %||% "copernicus") %in% c("copernicus", "erddap", "hycom")) e <- c(e, "source.service must be copernicus, erddap or hycom")
     y <- suppressWarnings(as.integer(unlist(src$years)))
     if (!length(y) || anyNA(y) || length(y) > 2) e <- c(e, "source.years must be a year or [first, last]")
   }
@@ -165,6 +168,7 @@ fetch_datamatch <- function(src, grid) {
     stop("the datamatch package is not installed; install it with remotes::install_github(\"chross22/datamatch\")")
   if (is.null(grid)) stop("a datamatch source needs the app grid")
   if (identical(tolower(src$service %||% "copernicus"), "erddap")) return(fetch_erddap(src, grid))
+  if (identical(tolower(src$service %||% "copernicus"), "hycom")) return(fetch_hycom(src, grid))
   y <- as.integer(unlist(src$years)); vars <- unlist(src$vars)
   pad <- 2 * grid$res   # a margin, so squares on the edge of the region have neighbors to interpolate from
   bb <- list(xmin = grid$xmin - pad, xmax = grid$xmax + pad, ymin = grid$ymin - pad, ymax = grid$ymax + pad)
@@ -200,16 +204,44 @@ fetch_erddap <- function(src, grid, chunk = 5L) {
   if (is.null(cat_ds)) stop("unknown ERDDAP dataset '", ds, "'; one of ", paste(names(datamatch::erddap_datasets()), collapse = ", "))
   first <- as.Date(cat_ds$start %||% "1900-01-01")
   last <- min(if (length(cat_ds$end) && !is.na(cat_ds$end)) as.Date(cat_ds$end) else Sys.Date() - 3, Sys.Date() - 3)   # recent days may not be out yet
+  days <- source_days(src, first, last, ds)
+  bb <- list(xmin = grid$xmin, xmax = grid$xmax, ymin = grid$ymin, ymax = grid$ymax)
+  daily_to_monthly(days, grid, vars, ds, chunk, function(k) datamatch::accessERDDAP(vars = vars, dates = k, bounding_box = bb, dataset = ds))
+}
+
+# HYCOM (datamatch::accessHYCOM over OPeNDAP) as monthly means on the app grid. The GLBv0.08 grid (0.08 degree in
+# longitude, 0.04 in latitude) is finer than a 1/12 degree square, so points are averaged into the square they fall in.
+# Each day is one 12:00 UTC snapshot; the month is the mean of the snapshots taken (every step_days-th day).
+HYCOM_RECORD <- c(GLBv53X = "1994-01-01/2015-12-31", continuous = "1994-01-01/2024-09-05")
+fetch_hycom <- function(src, grid, chunk = 5L) {
+  arch <- src$archive %||% "continuous"
+  if (!arch %in% c(names(HYCOM_RECORD), tryCatch(names(datamatch::hycom_archives()), error = function(e) character())))
+    stop("unknown HYCOM archive '", arch, "'; GLBv53X (reanalysis) or continuous")
+  rec <- if (arch %in% names(HYCOM_RECORD)) as.Date(strsplit(HYCOM_RECORD[[arch]], "/")[[1]])
+         else { a <- datamatch::hycom_archives()[[arch]]; as.Date(c(a$start, a$end)) }
+  vars <- unlist(src$vars); days <- source_days(src, rec[1], rec[2], paste("HYCOM", arch))
+  bb <- list(xmin = grid$xmin, xmax = grid$xmax, ymin = grid$ymin, ymax = grid$ymax)
+  daily_to_monthly(days, grid, vars, paste("HYCOM", arch), chunk, function(k)
+    suppressWarnings(datamatch::accessHYCOM(vars = vars, dates = k, bounding_box = bb, archive = arch, frequency = "daily", hour = 12L)))
+}
+
+# The days a daily source reads: every step_days-th day of the requested years and months, inside the record.
+source_days <- function(src, first, last, what) {
   y <- as.integer(unlist(src$years)); mons <- as.integer(unlist(src$months %||% 1:12)); step <- max(1L, as.integer(src$step_days %||% 1))
   days <- do.call(c, lapply(seq(min(y), max(y)), function(yy) do.call(c, lapply(mons, function(m) {
     d <- seq(as.Date(sprintf("%d-%02d-01", yy, m)), by = "day", length.out = 31); d <- d[format(d, "%m") == sprintf("%02d", m)]
     d[seq(1, length(d), by = step)] }))))
   days <- days[days >= first & days <= last]
-  if (!length(days)) stop(sprintf("no days of %s in the requested years (the record runs %s to %s)", ds, first, last))
-  bb <- list(xmin = grid$xmin, xmax = grid$xmax, ymin = grid$ymin, ymax = grid$ymax)
+  if (!length(days)) stop(sprintf("no days of %s in the requested years (the record runs %s to %s)", what, first, last))
+  days
+}
+
+# Daily fields, read `chunk` days at a time by get(days), added into running sums per grid square and month and then
+# dropped, so a long series never has to fit in memory. Returns lon, lat (square centres), date and one mean per variable.
+daily_to_monthly <- function(days, grid, vars, what, chunk, get) {
   acc <- NULL
   for (k in split(days, ceiling(seq_along(days) / chunk))) {
-    x <- datamatch::accessERDDAP(vars = vars, dates = k, bounding_box = bb, dataset = ds)
+    x <- get(k)
     if (!nrow(x)) next
     xy <- sf::st_coordinates(x); a <- sf::st_drop_geometry(x)
     d <- data.table(cell = grid_cell(xy[, 1], xy[, 2], grid), date = as.Date(sprintf("%d-%02d-01", as.integer(a$YEAR), as.integer(a$MONTH))))
@@ -220,9 +252,9 @@ fetch_erddap <- function(src, grid, chunk = 5L) {
            by = .(cell, date), .SDcols = sc]
     acc <- rbind(acc, g)[, lapply(.SD, sum), by = .(cell, date)]
     rm(x, a, d, g); invisible(gc(FALSE))
-    message(format(Sys.time(), "%H:%M:%S"), "  ", ds, " ", format(min(k)), " to ", format(max(k)), " done")
+    message(format(Sys.time(), "%H:%M:%S"), "  ", what, " ", format(min(k)), " to ", format(max(k)), " done")
   }
-  if (is.null(acc)) stop("ERDDAP returned no data for the requested days")
+  if (is.null(acc)) stop(what, " returned no data for the requested days")
   nc <- round((grid$xmax - grid$xmin) / grid$res)
   out <- data.table(lon = grid$xmin + ((acc$cell - 1) %% nc + 0.5) * grid$res, lat = grid$ymax - ((acc$cell - 1) %/% nc + 0.5) * grid$res, date = acc$date)
   for (v in vars) if (paste0("s_", v) %in% names(acc)) out[[v]] <- ifelse(acc[[paste0("n_", v)]] > 0, acc[[paste0("s_", v)]] / acc[[paste0("n_", v)]], NA_real_)
@@ -483,7 +515,7 @@ build_source <- function(spec_path, grid, months, out_dir, fingerprint = NULL) {
   }, error = function(e) {
     p <- prev %||% list(id = s$id, spec = s, layers = list())
     p$spec <- s; p$status <- "error"; p$message <- conditionMessage(e); p$built <- Sys.time()
-    if (identical(s$source$type, "datamatch"))   # most datamatch failures are setup: account, login, or the Toolbox not found
+    if (identical(s$source$type, "datamatch") && identical(tolower(s$source$service %||% "copernicus"), "copernicus"))   # most Copernicus failures are setup: account, login, or the Toolbox not found
       p$message <- paste(p$message, "If this is about the Copernicus login or the copernicusmarine program, see Data tab \u2192 Add a data source \u2192",
                          "How to set up Copernicus access (setup guide, Section 6.1.2).")
     p$fingerprint <- fingerprint %||% "error"   # retried on the next change or refresh
@@ -526,7 +558,7 @@ mark_failed <- function(b, out) {
   tail_log <- if (!is.null(b$log) && file.exists(b$log)) paste(utils::tail(readLines(b$log, warn = FALSE), 3), collapse = " ") else ""
   b$status <- "error"; b$fingerprint <- "error"; b$built <- Sys.time()
   b$message <- paste("The download stopped before finishing.", tail_log,
-                     if (!identical(b$spec$source$type, "obis")) paste("If this is about the Copernicus login or the copernicusmarine program, see Data tab \u2192 Add a data source \u2192",
+                     if (identical(b$spec$source$type, "datamatch") && identical(tolower(b$spec$source$service %||% "copernicus"), "copernicus")) paste("If this is about the Copernicus login or the copernicusmarine program, see Data tab \u2192 Add a data source \u2192",
                      "How to set up Copernicus access (setup guide, Section 6.1.2)."))
   tmp <- paste0(out, ".tmp"); saveRDS(b, tmp); file.rename(tmp, out)
   b

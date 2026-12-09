@@ -177,30 +177,49 @@
   }, { passive: true });
 })();
 
-// The rising whale in the header swims to sit under the selected top tab, turning to face the way it swims. With the
-// tabs folded into the menu (narrow windows) it stays at its place from the stylesheet.
+// The rising whale in the header swims to sit under the selected top tab. It swims along a sine wave (up and down
+// 9 px, nose following the slope), flips to face the way it goes when it reverses, and eases in
+// and out. With the tabs folded into the menu (narrow windows) it stays at its place from the stylesheet.
 (function () {
   "use strict";
   const BODY = 36 / 80;   // the whale's body center, as a share of the whale-rise drawing's width (viewBox 0 0 80 44)
-  let lastX = null;
+  const AMP = 9;          // wave height, px (up and down from its resting depth)
+  const ease = t => 0.5 - 0.5 * Math.cos(Math.PI * t);
+  let st = null, raf = 0;  // st: body x (px from the containing block's left), y offset, facing (1 right, -1 left)
+  function place(w, ww, x, y, s, ang) {
+    w.style.right = "auto";
+    w.style.left = (x - ww / 2 - (BODY - 0.5) * ww * s) + "px";   // keeps the body (not the drawing's middle) at x
+    w.style.transform = `translateY(${y}px) rotate(${ang}deg) scaleX(${s})`;
+  }
   function swim(animate) {
     const w = document.querySelector(".whale-rise"), a = document.querySelector("#nav a.nav-link.active");
     if (!w || !w.getBoundingClientRect().width) return;
     let box = w.parentElement;   // the containing block: the nearest positioned ancestor (an SVG has no offsetParent)
     while (box && box !== document.body && getComputedStyle(box).position === "static") box = box.parentElement;
     const r = a && a.getBoundingClientRect();
+    cancelAnimationFrame(raf);
     if (!r || !r.width || getComputedStyle(a.closest(".navbar-collapse") || a).display === "none" || r.top > 80) {
-      w.style.left = ""; w.style.right = ""; w.classList.remove("swim-left"); lastX = null; return;
+      w.style.left = w.style.right = w.style.transform = ""; st = null; return;
     }
-    const p = box.getBoundingClientRect();
-    const ww = w.getBoundingClientRect().width;
-    const at = x0 => r.left + r.width / 2 - p.left - ww * x0;   // the left edge that puts the body under the tab
-    let x = at(w.classList.contains("swim-left") ? 1 - BODY : BODY);
-    if (lastX !== null && x < lastX - 1) w.classList.add("swim-left");
-    else if (lastX !== null && x > lastX + 1) w.classList.remove("swim-left");
-    x = at(w.classList.contains("swim-left") ? 1 - BODY : BODY);   // mirrored, the body sits at 1 - BODY
-    w.classList.toggle("swim-anim", !!animate);
-    w.style.right = "auto"; w.style.left = x + "px"; lastX = x;
+    const ww = parseFloat(getComputedStyle(w).width);   // the drawing's width, unaffected by its turn or tilt
+    const x1 = r.left + r.width / 2 - box.getBoundingClientRect().left;
+    if (!animate || !st) { st = { x: x1, y: 0, s: st ? Math.sign(st.s) || 1 : 1 }; place(w, ww, st.x, 0, st.s, 0); return; }
+    const x0 = st.x, y0 = st.y, s0 = st.s, dx = x1 - x0;
+    if (Math.abs(dx) < 1) return;
+    const s1 = dx < 0 ? -1 : 1, n = Math.max(1, Math.round(Math.abs(dx) / 150));   // n half-waves: ends level
+    const dur = Math.min(2200, Math.max(900, 700 + Math.abs(dx) * 1.6)), t0 = performance.now();
+    const step = now => {
+      const t = Math.min(1, (now - t0) / dur), e = ease(t);
+      // the wave rides on a gentle rise (up to AMP mid-swim), so its dips stay inside the header's bottom edge
+      const y = y0 * (1 - e) - AMP * Math.sin(Math.PI * n * e) - AMP * Math.sin(Math.PI * e);
+      const slope = -AMP * Math.PI * (n * Math.cos(Math.PI * n * e) + Math.cos(Math.PI * e)) / dx;   // dy/dx along the path
+      const ang = Math.max(-15, Math.min(15, Math.atan(slope) * 180 / Math.PI)) * Math.sqrt(Math.sin(Math.PI * e));
+      const s = s1;   // reversing direction is a quick flip, at the start of the swim
+      st = { x: x0 + dx * e, y: y, s: s };
+      place(w, ww, st.x, y, s, ang);
+      if (t < 1) raf = requestAnimationFrame(step); else st.s = s1;
+    };
+    raf = requestAnimationFrame(step);
   }
   document.addEventListener("shown.bs.tab", e => { if (e.target.closest("#nav")) swim(true); });
   window.addEventListener("resize", () => swim(false));
