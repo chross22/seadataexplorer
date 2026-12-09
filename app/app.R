@@ -883,7 +883,9 @@ asset <- function(f) sprintf("%s?v=%d", f, as.integer(file.mtime(file.path("www"
 
 ui <- bslib::page_navbar(
   selected = "Explore",
-  # The title with the whale diving below a wave line under it (whale.svg: C. H. Ross's right whale drawing).
+  # The title with the whale diving below a wave line under it (whale.svg: C. H. Ross's right whale drawing). Both
+  # whales are centered halfway between the wave line and the bottom of the header (at 1280 px: wave about 46 px,
+  # bottom 117 px, centers about 81 px).
   title = span(class = "brand", span(class = "brand-text", "Sea Data Explorer"),
     span(class = "brand-water", span(class = "sea-wide"),   # the sea: a wave line and water across the whole header
       # A second whale under the tour button, rising toward the surface (outside the sea's fade, so it stays clear), with its bubbles above its head.
@@ -893,9 +895,9 @@ ui <- bslib::page_navbar(
       <circle cx="66" cy="6" r="1" fill="none" stroke="#e3eef9" stroke-opacity="0.6" stroke-width="0.55"/>
       <circle cx="64.5" cy="1.8" r="0.7" fill="none" stroke="#e3eef9" stroke-opacity="0.5" stroke-width="0.5"/></svg>'),
       HTML('<svg class="brand-sea" viewBox="0 0 210 36" aria-hidden="true">
-      <g transform="translate(123 24) rotate(19) translate(-31 -11.4)"><image href="whale.svg" width="62" height="22.8"/></g>
-      <circle cx="144" cy="16" r="1.4" fill="none" stroke="#e3eef9" stroke-opacity="0.75" stroke-width="0.7"/>
-      <circle cx="141" cy="12.5" r="1" fill="none" stroke="#e3eef9" stroke-opacity="0.65" stroke-width="0.6"/></svg>'))), id = "nav",
+      <g transform="translate(123 32) rotate(19) translate(-31 -11.4)"><image href="whale.svg" width="62" height="22.8"/></g>
+      <circle cx="144" cy="24" r="1.4" fill="none" stroke="#e3eef9" stroke-opacity="0.75" stroke-width="0.7"/>
+      <circle cx="141" cy="20.5" r="1" fill="none" stroke="#e3eef9" stroke-opacity="0.65" stroke-width="0.6"/></svg>'))), id = "nav",
   window_title = "Sea Data Explorer",
   theme = bslib::bs_theme(version = 5, bg = "#ffffff", fg = "#1d1b2e", primary = VIR[3], secondary = "#6b6880",
                           success = VIR[5], info = VIR[4], warning = "#C9A800", danger = "#B3261E",
@@ -936,7 +938,7 @@ ui <- bslib::page_navbar(
      .cell-more summary {cursor: pointer; white-space: nowrap; color: var(--bs-primary);}
      .cell-more summary::marker {color: #9a98ad;}
      .cell-more[open] .cell-more-body {font-size: 0.85em; margin-top: 0.2rem; max-width: 22rem;}
-     .whale-rise {position: absolute; right: 40px; top: 36px; z-index: 0; width: 136px; height: 75px;}   /* below the tour button */
+     .whale-rise {position: absolute; right: 40px; top: 34px; z-index: 0; width: 136px; height: 75px;}   /* below the tour button */
      .whale-rise image {filter: brightness(0.55) saturate(1.3);}   /* darker than the first: it sits on the light end of the header */
      @media (max-width: 991.98px) {.whale-rise {right: 70px;}}
      @media (max-width: 600px) {.whale-rise {display: none;}}   /* too narrow for two whales */
