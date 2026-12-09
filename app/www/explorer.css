@@ -179,8 +179,8 @@ body.no-sidebar .bslib-sidebar-layout {--_sidebar-width: 0px !important; grid-te
 
 /* ---- Compare map: controls in a panel beside the map ---- */
 .where-card > .card-body {padding: 0 !important;}
-.where-grid {display: grid; grid-template-columns: 250px minmax(0, 1fr);}
-.where-panel {padding: 0.6rem 0.7rem; border-right: 1px solid #ececf2; background: #fbfbfd; max-height: 600px; overflow-y: auto;}
+.where-grid {display: grid; grid-template-columns: 220px minmax(0, 1fr);}
+.where-panel {padding: 0.6rem 0.7rem; border-right: 1px solid #ececf2; background: #fbfbfd; max-height: 560px; overflow-y: auto;}
 .panel-label {display: flex; align-items: center; gap: 0.35rem; font-size: 0.72rem; font-weight: 700; text-transform: uppercase;
               letter-spacing: 0.05em; color: #6b6880; margin: 0.55rem 0 0.3rem;}
 .panel-label:first-child {margin-top: 0;}
@@ -208,9 +208,9 @@ body.no-sidebar .bslib-sidebar-layout {--_sidebar-width: 0px !important; grid-te
 @media (max-width: 900px) { .where-grid {grid-template-columns: 1fr;} .where-panel {max-height: none; border-right: none;} }
 
 /* ---- Compare steps ---- */
-#csteps {margin-bottom: 0.6rem; gap: 0.4rem;}
-#csteps .nav-link {font-weight: 600; display: inline-flex; align-items: center; gap: 0.35rem;}
-#csteps .nav-link .step-no {margin-right: 0;}
+
+
+
 .panel-more {margin-top: 0.5rem; border: 1px solid #ececf2; border-radius: 8px; background: #fff; padding: 0.3rem 0.5rem;}
 .panel-more > summary {font-size: 0.82rem; font-weight: 600; color: #46337E; cursor: pointer;}
 .panel-more[open] > summary {margin-bottom: 0.35rem;}
@@ -241,3 +241,31 @@ body.no-sidebar .bslib-sidebar-layout {--_sidebar-width: 0px !important; grid-te
 .place-chip:disabled {opacity: 0.45; cursor: not-allowed;}
 .pl-preview {max-height: 260px; overflow: auto;}
 .pl-preview .num {text-align: right;}
+
+/* Compare: one screen. The question and answer, then places and periods side by side, then the charts. */
+.cmp-page {max-width: 1500px; margin: 0 auto;}
+.cmp-page .answer-card {margin-bottom: 0.9rem;}
+.ask-sub {display: flex; flex-wrap: wrap; align-items: center; gap: 0.2rem 1.2rem; margin: 0.55rem 0 0.2rem;}
+.ask-sub .form-group {margin: 0; display: flex; align-items: center; gap: 0.6rem;}
+.ask-sub .form-group > label {margin: 0; font-size: 0.85rem; color: #6b6880;}
+.cmp-opts {margin: 0;}
+.cmp-setup {margin-bottom: 0.9rem;}
+.when-card .card-body {display: flex; flex-direction: column; gap: 0.15rem;}
+.period-label {display: flex; align-items: center; gap: 0.4rem; font-weight: 600; font-size: 0.9rem; margin-top: 0.2rem;}
+.period-label .text-muted {font-weight: 400;}
+.when-card .irs {margin-bottom: -0.3rem;}
+/* period 1's months: twelve toggle chips in one row (the box is hidden; a chip is filled when its month is on) */
+#p1_months {margin: 0.2rem 0 0.3rem;}
+#p1_months .shiny-options-group {display: grid; grid-template-columns: repeat(12, 1fr); gap: 3px;}
+#p1_months label.checkbox-inline {margin: 0; padding: 0; cursor: pointer;}
+#p1_months input {position: absolute; opacity: 0; pointer-events: none;}
+#p1_months span {display: block; text-align: center; font-size: 0.72rem; font-weight: 600; padding: 0.22rem 0; border-radius: 5px;
+                 border: 1px solid #d9d7e6; color: #8a879c; background: #fff;}
+#p1_months input:checked + span {background: #365C8D; border-color: #365C8D; color: #fff;}
+#p1_months input:focus-visible + span {outline: 2px solid #1FA187; outline-offset: 1px;}
+.when-card .results-card {border-top: 1px solid #ececf2; margin-top: 0.4rem; padding-top: 0.5rem;}
+/* the comparison chart's options, with "＋ Add a variable" at the right end */
+.chart-bar {display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.3rem 1rem;}
+.chart-bar .form-group {margin-bottom: 0;}
+.add-var .selectize-input {border: 1px dashed #365C8D; color: #365C8D; font-weight: 600; background: #f7f9fc;}
+.add-var .selectize-input input::placeholder {color: #365C8D; font-weight: 600;}

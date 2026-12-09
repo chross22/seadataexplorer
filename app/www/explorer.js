@@ -144,9 +144,10 @@
     });
   });
 
-  // The sidebar (layer and time window) serves Explore and Compare; it is hidden on the Report, Data and How to use pages.
+  // The sidebar (layer and time window) serves Explore only. Compare carries its own period and layer controls, kept in
+  // step with the sidebar's by the server; the Report, Data and How to use pages need neither.
   function sidebarFor(tab) {
-    document.body.classList.toggle("no-sidebar", ["Report", "Data", "How to use"].includes(tab));
+    document.body.classList.toggle("no-sidebar", ["Report", "Data", "How to use", "Analyze data"].includes(tab));
   }
   document.addEventListener("shown.bs.tab", (e) => {
     if (e.target.closest("#nav")) sidebarFor(e.target.getAttribute("data-value"));

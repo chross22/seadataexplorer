@@ -455,7 +455,7 @@ outline <- function(cells) {
 # ---- UI -----------------------------------------------------------------------------------------------------------
 # Two working tabs share one sidebar (what to show, and when):
 #   Explore: one map to look at a layer; hover a square for its value, click it for its history; sightings.
-#   Compare places & times: a second map where areas are marked by dragging boxes, periods 1 and 2, and every
+#   Analyze data: a second map where areas are marked by dragging boxes, periods 1 and 2, and every
 #     comparison (value boxes, the comparison builder, time series, seasonal cycle, relationships, profiles).
 month_boxes <- checkboxGroupInput("months", NULL, choices = setNames(1:12, substr(month.abb, 1, 3)), selected = 1:12, inline = TRUE)
 
@@ -513,7 +513,7 @@ explore <- div(
     div(class = "map-tip", span(class = "tip-key", "Hover"), "a square for its value", span(class = "tip-sep", "·"),
         span(class = "tip-key", "Click"), "a square to see its history below", span(class = "tip-sep", "·"),
         span(class = "tip-key", "Drag"), "to move the map", span(class = "tip-sep", "·"),
-        "To compare areas or periods, open ", actionLink("go_compare", "Compare places & times →")),
+        "To compare areas or periods, open ", actionLink("go_compare", "Analyze data →")),
     leaflet::leafletOutput("map", height = 580)),
   do.call(bslib::navset_card_tab, c(list(id = "etabs", full_screen = TRUE), Filter(Negate(is.null), list(
     bslib::nav_panel("Clicked square over time",
@@ -531,78 +531,80 @@ explore <- div(
       plotly::plotlyOutput("pin_plot", height = 300), report_btn("pin_plot"),
       DT::DTOutput("pin_tbl"), uiOutput("src_pin")),
     if (HAS_DMR) bslib::nav_panel("Sightings",
-      p(class = "small text-muted", "Maine DMR sightings in the time window, for the species and platforms selected, inside the areas marked in Compare places & times → 1 Areas (or everywhere if none is marked)."),
+      p(class = "small text-muted", "Maine DMR sightings in the time window, for the species and platforms selected, inside the areas marked in Analyze data → Places (or everywhere if none is marked)."),
       DT::DTOutput("sightings_tbl"), uiOutput("src_sight"))))))
 )
 
-# ---- Compare tab ----------------------------------------------------------------------------------------------
-compare <- div(
+# ---- Analyze data tab (Compare) ---------------------------------------------------------------------------------
+# One screen, no sidebar: the question and its answer first; below them, side by side, the places and the periods the
+# question uses; then the charts. Period 1 and the layer are the same as Explore's (kept in step by the server), so
+# the sidebar is not needed here.
+compare <- div(class = "cmp-page",
   uiOutput("no_data_cmp"),
-  # One step per sub-tab, so each screen holds one thing: where, when, the answer, and charts.
-  bslib::navset_underline(id = "csteps",
-    bslib::nav_panel(span(span(class = "step-no", "1"), "Areas"), value = "areas",
-      bslib::card(full_screen = TRUE, class = "map-card where-card",
-        bslib::card_header(class = "d-flex justify-content-between align-items-center flex-wrap gap-2",
-                           span("Mark up to four areas: draw them, pick named places, or find hotspots"), uiOutput("cmap_source")),
-        # Controls in a narrow panel beside the map, so the controls and the whole map fit in one window.
-        div(class = "where-grid",
-          div(class = "where-panel",
-            div(class = "panel-label", "Area"), uiOutput("area_chips"),
-            div(class = "panel-label", "Tool"), uiOutput("area_tools"),
-            div(class = "panel-label", "Name (optional)"),
-            div(class = "name-row", uiOutput("name_label", inline = TRUE),
-                textInput("area_name", NULL, placeholder = "e.g. Inshore", width = "100%")),
-            tags$details(class = "panel-more", tags$summary("📍 Named places"), uiOutput("place_row")),
-            tags$details(class = "panel-more hs-box", tags$summary("🔥 Find hotspots"),
-              p(class = "small text-muted mb-1", "Marks the squares with the highest values of a layer, in the sidebar's time window, as areas: one square per area."),
-              selectInput("hs_layer", NULL, choices = NULL, width = "100%"),
-              div(class = "d-flex gap-2",
-                  selectInput("hs_n", "How many", 1:4, selected = 2, width = "50%"),
-                  selectInput("hs_k", "Square size", BLOCK_SIZES, selected = BLOCK_SIZES[min(2, length(BLOCK_SIZES))], width = "50%")),
-              actionButton("hs_go", "Mark hotspots (replaces current areas)", class = "btn-sm btn-primary w-100"),
-              uiOutput("hs_msg")),
-            div(class = "d-flex flex-wrap gap-2 mt-2",
-                actionButton("clear_region", "Clear this area", class = "btn-sm btn-outline-secondary"),
-                actionButton("clear_all", "Clear all", class = "btn-sm btn-outline-secondary")),
-            div(class = "mt-2", actionLink("go_periods", "Next: choose periods →", class = "fw-semibold"))),
-          div(class = "where-map", uiOutput("area_hint"), leaflet::leafletOutput("cmap", height = 600))))),
-    bslib::nav_panel(span(span(class = "step-no", "2"), "Periods"), value = "periods",
-      bslib::layout_columns(col_widths = c(6, 6), fill = FALSE,
-        bslib::card(class = "when-card",
-          bslib::card_header("Choose the periods"),
-          uiOutput("period_a"),
-          sliderInput("years_b", span(span(class = "period-chip pb", "2"), "Period 2: years to compare with (same months as period 1)"),
-                      min = min(YEARS), max = max(YEARS), value = c(min(YEARS), min(max(YEARS), min(YEARS) + 4)), step = 1, sep = "", width = "100%"),
-          radioButtons("mode", "What the Areas map and the area values show",
-                       c("Values in period 1" = "mean",
-                         "Difference from normal: period 1 minus the average of all years, same months (anomaly)" = "anom",
-                         "Change: period 1 minus period 2" = "change")),
-          div(class = "form-text mt-n2", "For example, for sea temperature: the mean in period 1; how much warmer or colder ",
-              "period 1 was than usual; or how much it warmed or cooled between period 2 and period 1.")),
-        bslib::card(class = "results-card",
-          bslib::card_header("Values in each area"),
-          uiOutput("results_list"),
-          div(class = "mt-2", actionLink("go_answer", "Next: 3 Compare →", class = "fw-semibold"))))),
-    # Step 3: the question and its answer, then one chart card: this comparison drawn six ways, and the wider views
-    # (over time, seasonal cycle, layers and areas, relationship, area profiles).
-    bslib::nav_panel(span(span(class = "step-no", "3"), "Compare"), value = "answer",
-      bslib::card(class = "answer-card",
-      div(class = "ask",
-            span(class = "ask-w", "Compare"), selectInput("cmp_layer", NULL, choices = NULL, width = "340px"),
-            span(class = "ask-w", "for"),
-            selectizeInput("cmp_sel", NULL, choices = NULL, multiple = TRUE, width = "330px",
-                           options = list(plugins = list("remove_button"), placeholder = "places: the whole map, areas, named places")),
-            span(class = "ask-w", "in"),
-            selectizeInput("cmp_per", NULL, choices = NULL, multiple = TRUE, width = "300px",
-                           options = list(plugins = list("remove_button"), placeholder = "periods"))),
+  bslib::card(class = "answer-card",
+    div(class = "ask",
+        span(class = "ask-w", "Compare"),
+        selectizeInput("cmp_layer", NULL, choices = NULL, multiple = TRUE, width = "360px",   # up to four variables, one answer each
+                       options = list(maxItems = 4, plugins = list("remove_button"), placeholder = "variables")),
+        span(class = "ask-w", "for"),
+        selectizeInput("cmp_sel", NULL, choices = c("Whole map" = "whole"), selected = "whole", multiple = TRUE, width = "330px",   # starts on the whole map
+                       options = list(plugins = list("remove_button"), placeholder = "places: the whole map, areas, named places")),
+        span(class = "ask-w", "in"),
+        selectizeInput("cmp_per", NULL, choices = NULL, multiple = TRUE, width = "300px",
+                       options = list(plugins = list("remove_button"), placeholder = "periods"))),
+    div(class = "ask-sub",
         radioButtons("cmp_split", "Break down by", c("Season" = "season", "Month" = "month", "Whole period" = "none"), inline = TRUE),
-        bslib::layout_columns(col_widths = c(7, 5), div(uiOutput("cmp_out"), uiOutput("cmp_sure")), uiOutput("cmp_table")),
-        uiOutput("src_cmp"),
-        div(class = "d-flex flex-wrap gap-2 mt-1", actionButton("cmp_report", "＋ Add result to report", class = "btn-sm btn-outline-primary"))),
-      bslib::navset_card_pill(id = "tabs", full_screen = TRUE,
+        uiOutput("cmp_layer_opts")),
+    uiOutput("cmp_blocks"),   # one answer per variable: in words, the year-to-year check, and a table
+    uiOutput("src_cmp"),
+    div(class = "d-flex flex-wrap gap-2 mt-1", actionButton("cmp_report", "＋ Add result to report", class = "btn-sm btn-outline-primary"))),
+  bslib::layout_columns(col_widths = c(8, 4), fill = FALSE, class = "cmp-setup",
+    bslib::card(full_screen = TRUE, class = "map-card where-card",
+      bslib::card_header(class = "d-flex justify-content-between align-items-center flex-wrap gap-2",
+                         span(tags$b("Places"), span(class = "text-muted small ms-2", "draw areas, pick named places, or find hotspots")),
+                         uiOutput("cmap_source")),
+      div(class = "where-grid",
+        div(class = "where-panel",
+          div(class = "panel-label", "Area"), uiOutput("area_chips"),
+          div(class = "panel-label", "Tool"), uiOutput("area_tools"),
+          div(class = "panel-label", "Name (optional)"),
+          div(class = "name-row", uiOutput("name_label", inline = TRUE),
+              textInput("area_name", NULL, placeholder = "e.g. Inshore", width = "100%")),
+          tags$details(class = "panel-more", tags$summary("📍 Named places"), uiOutput("place_row")),
+          tags$details(class = "panel-more hs-box", tags$summary("🔥 Find hotspots"),
+            p(class = "small text-muted mb-1", "Marks the squares with the highest values of a layer, in period 1, as areas: one square per area."),
+            selectInput("hs_layer", NULL, choices = NULL, width = "100%"),
+            div(class = "d-flex gap-2",
+                selectInput("hs_n", "How many", 1:4, selected = 2, width = "50%"),
+                selectInput("hs_k", "Square size", BLOCK_SIZES, selected = BLOCK_SIZES[min(2, length(BLOCK_SIZES))], width = "50%")),
+            actionButton("hs_go", "Mark hotspots (replaces current areas)", class = "btn-sm btn-primary w-100"),
+            uiOutput("hs_msg")),
+          div(class = "d-flex flex-wrap gap-2 mt-2",
+              actionButton("clear_region", "Clear this area", class = "btn-sm btn-outline-secondary"),
+              actionButton("clear_all", "Clear all", class = "btn-sm btn-outline-secondary"))),
+        div(class = "where-map", uiOutput("area_hint"), leaflet::leafletOutput("cmap", height = 520)))),
+    bslib::card(class = "when-card",
+      bslib::card_header(tags$b("Periods")),
+      # Period 1 is Explore's time window: these two inputs and the sidebar's years and months move together.
+      div(class = "period-label", span(class = "period-chip pa", "1"), "Period 1", span(class = "text-muted small", "· same as Explore's time window")),
+      sliderInput("p1_years", NULL, min = min(YEARS), max = max(YEARS), value = YEARS_START, step = 1, sep = "", width = "100%"),
+      checkboxGroupInput("p1_months", NULL, choices = setNames(1:12, month.abb), selected = 1:12, inline = TRUE),
+      div(class = "period-label", span(class = "period-chip pb", "2"), "Period 2", span(class = "text-muted small", "· same months")),
+      sliderInput("years_b", NULL, min = min(YEARS), max = max(YEARS), value = c(min(YEARS), min(max(YEARS), min(YEARS) + 4)),
+                  step = 1, sep = "", width = "100%"),
+      selectInput("mode", "The map and the values below show",
+                  c("Values in period 1" = "mean", "Difference from normal (anomaly)" = "anom", "Change: period 1 minus period 2" = "change"),
+                  width = "100%"),
+      div(class = "results-card", uiOutput("results_list")))),
+  bslib::navset_card_pill(id = "tabs", full_screen = TRUE,
         bslib::nav_panel("This comparison",
-          radioButtons("cmp_chart", NULL, c("Values" = "bars", "Dots" = "dots", "Difference from the highest" = "diff",
-                       "Spread across squares" = "spread", "Through the year" = "year_mon", "Year by year" = "years"), inline = TRUE),
+          div(class = "chart-bar",
+            radioButtons("cmp_chart", NULL, c("Values" = "bars", "Dots" = "dots", "Difference from the highest" = "diff",
+                         "Spread across squares" = "spread", "Through the year" = "year_mon", "Year by year" = "years"), inline = TRUE),
+            # Which variable the chart draws (when the question has several), and a picker that adds one to the question.
+            div(class = "d-flex flex-wrap align-items-center gap-2", uiOutput("cmp_chart_var_ui", inline = TRUE),
+                div(class = "add-var", selectizeInput("cmp_addvar", NULL, choices = NULL, width = "230px",
+                                                      options = list(placeholder = "＋ Add a variable"))))),
           plotly::plotlyOutput("cmp_plot", height = 400), report_btn("cmp_plot")),
         bslib::nav_panel("Over time",
           div(class = "d-flex flex-wrap gap-4 small",
@@ -616,7 +618,7 @@ compare <- div(
         bslib::nav_panel("Layers & areas",
           p(class = "small text-muted mb-2", "Several layers for several areas in one figure: one panel per layer, one color per area. ",
             "The range shows how much a layer varies across the squares and months inside an area, not only its average: ",
-            "each value is one square (at the sidebar's square size) in one month."),
+            "each value is one square (at the square size set in Explore) in one month."),
           div(class = "d-flex flex-wrap gap-3 small align-items-start",
               selectizeInput("ml_layers", "Layers (up to 4)", choices = NULL, multiple = TRUE, width = "330px",
                              options = list(maxItems = 4, plugins = list("remove_button"), placeholder = "pick layers")),
@@ -640,7 +642,7 @@ compare <- div(
           plotly::plotlyOutput("rel_plot", height = 380), uiOutput("src_rel"), report_btn("rel_plot")),
         bslib::nav_panel("Area profiles",
           p(class = "small text-muted", "Every layer averaged over each marked area for the time window (period 1). The Source column says where each row comes from; the Data tab lists the sources in full."),
-          DT::DTOutput("profile")))))
+          DT::DTOutput("profile")))
 )
 
 # ---- Report tab -----------------------------------------------------------------------------------------------
@@ -825,21 +827,21 @@ help_tab <- div(class = "container-lg py-3", style = "max-width: 900px",
           span(class = "text-muted small", "A two-minute guided tour points at each part of the screen and can do each step for you.")),
       tags$button(type = "button", class = "btn btn-primary tour-start", "▶ Take the tour")),
   bslib::card(bslib::card_header("What is Sea Data Explorer?"),
+    p("Sea Data Explorer puts any ocean data for any region on one map, on one grid of squares, so different kinds of",
+      "data can be looked at and compared side by side: model and satellite fields, survey sightings, net tows, or your own",
+      "files. The region is set in one configuration file, and sources are connected in the Data tab, where each one",
+      "updates on its own when its data change. Pick a layer, a span of years and months, and the map shows its average.",
+      "Mark areas on the map, then compare them over time, through the seasons, and against other layers."),
     if (HAS_ENV || HAS_DMR || HAS_ECO)
-      p("A map of the Gulf of Maine with several kinds of data on one grid of squares: environmental fields from",
-        "Copernicus (temperature, salinity, chlorophyll, currents, wind, depth), Maine DMR marine mammal surveys, NOAA",
-        "EcoMon zooplankton tows, and any",
-        "source connected in the Data tab, which updates on its own when its data change. Pick a layer, a span of years and months, and the map shows its average. Mark areas on the map,",
-        "then compare them over time, through the seasons, and against other layers.")
+      p(class = "small text-muted mb-0", sprintf("This copy is set up for the %s:", REGION_NAME),
+        "environmental fields from Copernicus (temperature, salinity, chlorophyll, currents, wind, depth), Maine DMR",
+        "marine mammal surveys and NOAA EcoMon zooplankton tows, plus any source connected in the Data tab.")
     else
-      p(sprintf("A map of the %s region with several kinds of data on one grid of squares: every data source connected in the Data tab,", REGION_NAME),
-        "such as environmental fields, plankton samples and whale surveys. A source updates on its own when its data change.",
-        "Pick a layer, a span of years and months, and the map shows its average. Mark areas on the map,",
-        "then compare them over time, through the seasons, and against other layers. The setup guide in",
-        tags$code("docs/01-setup-and-data-sources.md"), "explains how to connect each kind of data.")),
+      p(class = "small text-muted mb-0", sprintf("This copy is set up for the %s region and has no sources yet.", REGION_NAME),
+        "The setup guide in", tags$code("docs/01-setup-and-data-sources.md"), "explains how to set the region and connect each kind of data.")),
   bslib::card(bslib::card_header("Steps"),
-    p("The app has two working tabs that share the sidebar on the left. ", tags$b("Explore"), " is for looking at one layer; ",
-      tags$b("Compare places & times"), " is for comparing areas and periods."),
+    p("The app has two working tabs. ", tags$b("Explore"), ", with the sidebar on the left, is for looking at one layer; ",
+      tags$b("Analyze data"), " is for comparing areas, periods and variables, with its own period and layer controls kept in step with the sidebar's."),
     tags$ol(
       if (!(HAS_ENV || HAS_DMR || HAS_ECO)) tags$li(tags$b("Connect data"), " (Data tab → Add a data source). Until a source is connected, the map has no layers."),
       tags$li(tags$b("Pick a layer"), " (sidebar → Map layer). The colored label under it names its source."),
@@ -849,7 +851,7 @@ help_tab <- div(class = "container-lg py-3", style = "max-width: 900px",
               "months; the season shortcuts fill them in."),
       tags$li(tags$b("Explore:"), " hover a square for its value; click a square to see its whole history below the map, ",
               "with the months in the window highlighted."),
-      tags$li(tags$b("Mark areas"), " (Compare places & times → 1 Areas). An area is a set of squares treated as one ",
+      tags$li(tags$b("Mark areas"), " (Analyze data → Places). Analyze data is one page with no sidebar: the question and its answer at the top, the places and periods below it, then the charts. An area is a set of squares treated as one ",
               "place, such as Jordan Basin. Pick an area (A, B, C, D) in the panel beside the map, then drag a box across the ",
               "map: the squares it covers join that area. Click a single square to add or remove it. ", tags$em("Erase"),
               " removes squares from any area; ", tags$em("Move map"), " pans the map; ", tags$em("Reset"), " clears every area ",
@@ -857,21 +859,25 @@ help_tab <- div(class = "container-lg py-3", style = "max-width: 900px",
               "area); ", tags$em("＋ Add places from a file"), " there adds your own, such as lobster management zones, from a shapefile, ",
               "GeoJSON, KML or a CSV of coordinates. ", tags$em("🔥 Find hotspots"), " marks the squares with the highest values of a layer in period 1, such ",
               "as large-whale sightings per 100 km, as areas A, B, ...; hotspots never touch each other."),
-      tags$li(tags$b("Choose periods"), " (Compare places & times → 2 Periods). Period 1 is the sidebar's time window, which matches the years of the selected layer's data unless ",
+      tags$li(tags$b("Choose periods"), " (Analyze data → Periods). Period 1 is Explore's time window (changing it on either tab changes both), which matches the years of the selected layer's data unless ",
               tags$em("Match the years to the selected layer's data"), " is unticked; period 2 is a second span ",
               "of years with the same months. The map and values show period 1, its anomaly (period 1 minus the long-term mean ",
-              "of the same months), or the change since period 2 (period 1 minus period 2). Beside it, one line per area gives its value."),
-      tags$li(tags$b("Compare"), " (Compare places & times → 3 Compare). The question reads as a sentence: compare a layer for places in ",
-              "periods, and every place and period picked is compared with the others. The layer may differ from the map's, so whale hotspots can be compared by sea ",
-              "temperature. Places include the marked areas and the region's named places. The answer is broken down by season ",
+              "of the same months), or the change since period 2 (period 1 minus period 2). Below that, one line per area gives its value."),
+      tags$li(tags$b("Compare"), " (the question at the top of Analyze data). The question reads as a sentence: compare up to four layers for places in ",
+              "periods, and every place and period picked is compared with the others, with one answer per layer. The first layer is shown on the Places map and ",
+              "becomes Explore's map layer too; hotspots keep their own layer, so whale hotspots can be compared by sea temperature. ",
+              "For a survey or plankton layer, the species or taxa are those set in Explore's sidebar, as the line under the question says. Places include the marked areas and the region's named places. The answer is broken down by season ",
               "(default) or by month, or given for the whole period. Within each, the rows are ranked from highest down, each ",
               "given as its difference from the highest, and every pair is checked year to year. ",
               "The chart can be switched between values, dots, differences from the highest, the spread across squares, the ",
               "months through the year, and year by year."),
-      tags$li(tags$b("Charts"), " (below the answer in 3 Compare). ", tags$em("Over time"), " and ", tags$em("Seasonal cycle"), " plot each area, ",
+      tags$li(tags$b("Charts"), " (at the bottom of Analyze data). ", tags$em("Over time"), " and ", tags$em("Seasonal cycle"), " plot each area, ",
               tags$em("Layers & areas"), " draws up to four layers for several areas in one figure with the range of values ",
               "(middle 50%, 80%, 90%, or lowest to highest), ", tags$em("Relationship"), " plots one layer against another, and ",
-              tags$em("Area profiles"), " lists every layer at once."),
+              tags$em("Area profiles"), " lists every layer at once. ", tags$em("＋ Add a variable"), ", beside the comparison chart, ",
+              "adds a layer to the question and draws it in the chart; with several layers, a picker above the chart chooses the one drawn, and ",
+              tags$em("all in one figure"), " opens Layers & areas with them all. A result added to the report states its periods, the season months, ",
+              "each place's squares and latitude and longitude bounds, and the spread around each value (median, middle 50% and 80%, and the range and SD across years)."),
       tags$li(tags$b("Report:"), " ", tags$em("＋ Add chart to report"), " under any chart and ", tags$em("＋ Add result to report"),
               " next to a comparison collect items in the Report tab, each with a caption written from the chart's settings. ",
               "Add notes, reorder, then download the report as a web page or a Word document, or print it to PDF. The report holds pictures and ",
@@ -923,13 +929,10 @@ ui <- bslib::page_navbar(
   # (navbar gradient) and the sea below the wave (.sea-wide) have separate gradients.
   title = span(class = "brand", span(class = "brand-text", "Sea Data Explorer"),
     span(class = "brand-water", span(class = "sea-wide"),   # the sea: a wave line and water across the whole header
-      # A second whale, rising toward the surface with its bubbles above its head. It swims to sit under the selected tab
+      # A second whale, rising toward the surface (no bubbles: a whale breathes from its blowhole, not its mouth). It swims to sit under the selected tab
       # (explorer.js) and stays under the tour button when the tabs fold into the menu.
       HTML('<svg class="whale-rise" viewBox="0 0 80 44" aria-hidden="true">
-      <g transform="translate(36 28) rotate(-24) translate(-26 -9.6)"><image href="whale.svg" width="52" height="19.1"/></g>
-      <circle cx="63" cy="11" r="1.3" fill="none" stroke="#e3eef9" stroke-opacity="0.7" stroke-width="0.6"/>
-      <circle cx="66" cy="6" r="1" fill="none" stroke="#e3eef9" stroke-opacity="0.6" stroke-width="0.55"/>
-      <circle cx="64.5" cy="1.8" r="0.7" fill="none" stroke="#e3eef9" stroke-opacity="0.5" stroke-width="0.5"/></svg>'),
+      <g transform="translate(36 28) rotate(-24) translate(-26 -9.6)"><image href="whale.svg" width="52" height="19.1"/></g></svg>'),
       HTML('<svg class="brand-sea" viewBox="0 0 210 36" aria-hidden="true">
       <g transform="translate(40 32) rotate(19) translate(-31 -11.4)"><image href="whale.svg" width="62" height="22.8"/></g>
       <circle cx="61" cy="24" r="1.4" fill="none" stroke="#e3eef9" stroke-opacity="0.75" stroke-width="0.7"/>
@@ -946,10 +949,14 @@ ui <- bslib::page_navbar(
                                 tags$script(HTML(sprintf("window.SEA_DATA = %s;", jsonlite::toJSON(list(region = REGION_NAME, builtin = HAS_ENV && HAS_DMR && HAS_ECO), auto_unbox = TRUE)))),
                                 tags$script(src = asset("explorer.js"), defer = NA), tags$script(src = asset("tour.js"), defer = NA)), tags$style(HTML(
     "/* navbar: the sky, soft purple fading to light blue; the sea below the wave (.sea-wide) is a deeper teal to navy */
-     .navbar {background: linear-gradient(90deg, #4a3d7a 0%, #575a99 32%, #6c84ba 64%, #a9cbe9 100%) !important;
+     .navbar {background: linear-gradient(90deg, #5f559c 0%, #6c73b5 32%, #84a3d4 64%, #bcd9f1 100%) !important;   /* a lighter dusk */
               box-shadow: 0 2px 8px rgba(29,27,46,0.25); border: none;}
      .navbar .nav-link {color: rgba(255,255,255,0.8) !important; font-weight: 500;}
-     .navbar .nav-link.active, .navbar .nav-link:hover {color: #fff !important; box-shadow: inset 0 -3px 0 #cfe4f6;}
+     /* one mark for the selected tab: a white bar. Hover only brightens the text and shows a faint bar, so a tab under
+        the pointer never looks selected. bslib's own nav-underline border (teal) is turned off: it doubled the bar. */
+     .navbar .nav-underline .nav-link, .navbar .nav-underline .nav-link:hover {border-bottom-color: transparent !important;}
+     .navbar .nav-link.active {color: #fff !important; box-shadow: inset 0 -3px 0 #ffffff;}
+     .navbar .nav-link:not(.active):hover {color: #fff !important; box-shadow: inset 0 -2px 0 rgba(207,228,246,0.35);}
      .brand {display: inline-flex; flex-direction: column; align-items: flex-start; color: #fff; font-weight: 700; letter-spacing: 0.01em; line-height: 1.1;}
      .navbar {overflow: hidden;}
      .brand-water {display: block;}
@@ -975,8 +982,7 @@ ui <- bslib::page_navbar(
      .cell-more summary {cursor: pointer; white-space: nowrap; color: var(--bs-primary);}
      .cell-more summary::marker {color: #9a98ad;}
      .cell-more[open] .cell-more-body {font-size: 0.85em; margin-top: 0.2rem; max-width: 22rem;}
-     .whale-rise {position: absolute; right: 40px; top: 65px; z-index: 0; width: 100px; height: 55px;}   /* its top bubble starts just below the selected tab's underline (62 px at 1280 px) */
-     .whale-rise image {filter: brightness(0.92);}   /* slightly darker than the first, which sits nearer the wave */
+     .whale-rise {position: absolute; right: 40px; top: 65px; z-index: 0; width: 100px; height: 55px;}   /* just below the selected tab's underline (62 px at 1280 px) */
      /* explorer.js moves it under the selected tab along a sine wave, facing the way it swims */
      .whale-rise {transform-origin: 50% 50%; will-change: left, transform;}
      @media (max-width: 991.98px) {.whale-rise {right: 70px;}}
@@ -1017,7 +1023,7 @@ ui <- bslib::page_navbar(
   # Tabs: the map first, then the data behind it, the comparison, the report, and the help. The app opens on Explore.
   bslib::nav_panel("Explore", explore),
   bslib::nav_panel("Data", data_tab),
-  bslib::nav_panel("Compare places & times", compare),
+  bslib::nav_panel("Analyze data", compare),
   bslib::nav_panel(span(.noWS = "inside", "Report", span(id = "rep_n", class = "shiny-text-output rep-count", .noWS = "outside")),
                    report_tab, value = "Report"),   # the count is its own badge: empty and space-free with no items
   bslib::nav_panel("How to use", help_tab),
@@ -1212,11 +1218,33 @@ server <- function(input, output, session) {
                   title = paste(month.abb[SEASONS[[s]]], collapse = " "),
                   onclick = send("season_pick", sprintf("'%s'", s)), if (s == "All") "All months" else s)))
   })
-  output$period_a <- renderUI({
-    div(class = "period-a", span(class = "period-chip pa", "1"),
-        span(HTML(sprintf("Period 1: <b>%s, %s</b>", year_label(input$years), month_label(mon_sel()))),
-             div(class = "small text-muted", "Set in the sidebar's Time window. Period 2 below uses the same months.")))
+  # Analyze data has no sidebar: its period 1 (p1_years, p1_months) and its question's layer move with Explore's years,
+  # months and map layer, both ways, so the two tabs always describe the same window and layer.
+  same_int <- function(a, b) identical(as.integer(a %||% integer()), as.integer(b %||% integer()))
+  observeEvent(input$years, if (!same_int(input$years, input$p1_years)) updateSliderInput(session, "p1_years", value = input$years))
+  observeEvent(input$p1_years, if (!same_int(input$years, input$p1_years)) updateSliderInput(session, "years", value = input$p1_years))
+  observeEvent(input$months, ignoreNULL = FALSE,
+    if (!same_int(input$months, input$p1_months)) updateCheckboxGroupInput(session, "p1_months", selected = as.character(input$months %||% character())))
+  observeEvent(input$p1_months, ignoreNULL = FALSE,
+    if (!same_int(input$months, input$p1_months)) updateCheckboxGroupInput(session, "months", selected = as.character(input$p1_months %||% character())))
+  # The question's first variable is the one the Places map shows and Explore's map layer.
+  cmp_ids <- reactive(intersect(input$cmp_layer, names(all_layers())))
+  observeEvent(input$cmp_layer, {
+    id <- cmp_ids()[1]
+    if (!is.na(id) && !identical(id, input$layer)) updateSelectInput(session, "layer", selected = id)
   })
+  # A survey or plankton layer also depends on the options in Explore's sidebar; say which apply, with a way there.
+  output$cmp_layer_opts <- renderUI({
+    ids <- input$cmp_layer %||% ""
+    txt <- if (any(startsWith(ids, "dmr:")) && HAS_DMR)
+      sprintf("Species: %s · %s · at least %s km on watch per square",
+              if (is.null(input$species) || "all" %in% input$species) "all" else paste(sub("^grp:", "all ", tolower(input$species)), collapse = ", "),
+              paste(input$platform, collapse = " and "), input$min_km %|NA|% 0)
+      else if (any(startsWith(ids, "eco:")) && HAS_ECO) paste("Taxa:", taxon_label(input$taxa))
+    if (is.null(txt)) return(NULL)
+    div(class = "small text-muted cmp-opts", txt, " · ", actionLink("cmp_opts_go", "change in Explore"))
+  })
+  observeEvent(input$cmp_opts_go, bslib::nav_select("nav", "Explore"))
 
   # ---- Values per square ----------------------------------------------------------------------------------------
   blk <- reactive(BLOCKS[[as.character(input$block)]])
@@ -1281,12 +1309,11 @@ server <- function(input, output, session) {
   output$src_sq <- renderUI(src_line(list(layer())))
   output$src_rel <- renderUI({ L <- all_layers(); req(input$rel_x, input$rel_y); src_line(L[c(input$rel_x, input$rel_y)]) })
   output$src_cmp <- renderUI({
-    req(input$cmp_layer); L <- all_layers()[[input$cmp_layer]]
-    src_line(list(L), if (any(startsWith(input$cmp_sel %||% "", "S:"))) "dmr")
+    req(length(cmp_ids())); src_line(unname(all_layers()[cmp_ids()]), if (any(startsWith(input$cmp_sel %||% "", "S:"))) "dmr")
   })
   output$src_pin <- renderUI(src_line(list(ENV_LAYERS[[paste0("env:", input$pin_var %||% "sst")]]), "dmr"))
   output$src_sight <- renderUI(src_line(ENV_LAYERS[c("env:sst", "env:depth")], "dmr"))
-  observeEvent(input$go_compare, bslib::nav_select("nav", "Compare places & times"))
+  observeEvent(input$go_compare, bslib::nav_select("nav", "Analyze data"))
 
   # ---- Maps -----------------------------------------------------------------------------------------------------
   # Two maps of the same layer: "map" (Explore) and "cmap" (Compare). A map is drawn once its tab is first shown.
@@ -1651,8 +1678,8 @@ server <- function(input, output, session) {
     switch(input$mode, mean = a, anom = a - region_value(cells, idx_clim()), change = a - region_value(cells, idx_b()))
   }
   vb_units <- reactive(if (input$mode == "mean") layer()$units else paste("Δ", layer()$units))
-  # Step 3: one compact line per area (the whole map and A-D), with a bar on a shared scale and the difference from A,
-  # then the comparison set in the Compare tab. An unmarked area's line starts marking it.
+  # Periods card: one compact line per area (the whole map and A-D), with a bar on a shared scale and the difference from A,
+  # then the comparison asked at the top of the page. An unmarked area's line starts marking it.
   output$results_list <- renderUI({
     L <- layer(); u <- vb_units(); r <- reactiveValuesToList(regions)
     rows <- c(list(list(k = NULL, name = "Whole map", col = "#1d1b2e", v = region_shown(which(OCEAN)))),
@@ -1681,12 +1708,8 @@ server <- function(input, output, session) {
                 anom = paste(win_text(), "minus all years"), change = sprintf("%s minus %s", year_label(input$years), year_label(input$years_b)))))),
             lines,
             if (!is.null(cr)) div(class = "res-cmp", span(class = "res-cmp-label", "Comparison"), span(class = "res-cmp-what", cr$short),
-                                 span(class = "res-cmp-val", cr$text),
-                                 actionLink("res_cmp_edit", "change", class = "small ms-auto")))
+                                 span(class = "res-cmp-val", cr$text)))
   })
-  observeEvent(input$res_cmp_edit, bslib::nav_select("csteps", "answer"))
-  observeEvent(input$go_periods, bslib::nav_select("csteps", "periods"))
-  observeEvent(input$go_answer, bslib::nav_select("csteps", "answer"))
 
   # ---- Hotspots: mark the squares with the highest values of a layer -----------------------------------------------
   # The layer is summed over period 1 in squares of the chosen size (sum(numerator) / sum(denominator), as on the map;
@@ -1721,10 +1744,9 @@ server <- function(input, output, session) {
     hs_note(div(class = "small mt-1", tags$b(sprintf("Marked %s.", paste(ks, collapse = ", "))),
       sprintf(" Highest %s, %s: %s.", L$label, win_text(), paste(sprintf("%s %s", ks, vapply(v[pick], fmt, "", L$units)), collapse = ", ")),
       if (length(pick) < n) sprintf(" Only %d squares that do not touch were found.", length(pick)),
-      " Now pick the layer to compare: ", actionLink("hs_answer", "3 Compare →")))
+      " Now pick the layer to compare in the question at the top."))
   })
   output$hs_msg <- renderUI(hs_note())
-  observeEvent(input$hs_answer, bslib::nav_select("csteps", "answer"))
   output$name_label <- renderUI({ k <- area_k(); col <- REGION_COL[[k]]
     tags$label(`for` = "area_name", class = "name-label", style = sprintf("--c:%s; --ink:%s", col, ink_on(col)),
                span(class = "name-k", k), "✎ Name area ", k) })
@@ -1830,7 +1852,13 @@ server <- function(input, output, session) {
                                     sprintf("Period 2 (%s, %s)", year_label(input$years_b), w),
                                     sprintf("All years (%s)", w)))
   })
-  observe({ ch <- layer_choices(); updateSelectInput(session, "cmp_layer", choices = ch, selected = input$layer) })
+  # Choices follow the layer list; Explore's map layer becomes the first variable unless the question already has it.
+  observe({
+    ch <- layer_choices(); ids <- unlist(ch, use.names = FALSE); lay <- input$layer
+    cur <- intersect(isolate(input$cmp_layer), ids)
+    sel <- if (!length(cur)) lay else if (lay %in% cur) cur else c(lay, cur[-1])
+    updateSelectizeInput(session, "cmp_layer", choices = ch, selected = sel)
+  })
   observe({
     th <- cmp_things(); ids <- unlist(th, use.names = FALSE); cur <- isolate(input$cmp_sel)
     marked <- paste0("R:", names(region_list()))
@@ -1878,8 +1906,8 @@ server <- function(input, output, session) {
         if (length(m)) list(name = SEASON_NAMES[k], months = m) })),
       month = lapply(sort(ms), function(m) list(name = month.abb[m], months = m)),
       list(list(name = "", months = NULL))) })
-  cmp_rows <- reactive({
-    id <- input$cmp_layer; req(id, id %in% names(all_layers())); things <- input$cmp_sel; per <- input$cmp_per
+  cmp_rows_for <- function(id) {
+    req(id, id %in% names(all_layers())); things <- input$cmp_sel; per <- input$cmp_per
     req(length(things) > 0, length(per) > 0 || all(startsWith(things, "S:")))
     parts <- cmp_parts(); rows <- list()
     for (pt in parts) for (th in things) {
@@ -1887,12 +1915,71 @@ server <- function(input, output, session) {
       else for (p in per) rows[[length(rows) + 1]] <- term(id, th, p, pt$months, pt$name)
     }
     rows
-  })
+  }
   row_key <- function(t) paste(t$key, t$pkey, sep = "|")
   row_label <- function(t, many_periods) if (many_periods || t$pkey == "s") sprintf("%s, %s", t$label, t$period) else t$label
   part_label <- function(t) if (nzchar(t$part)) sprintf("%s · ", t$part) else ""
-  cmp_result <- reactive({
-    rows <- cmp_rows(); L <- all_layers()[[input$cmp_layer]]; u <- L$units; mp <- length(input$cmp_per) > 1
+  # ---- Spread and context, so that a result read on its own (in the report) cannot be misread ----------------------
+  # A place's extent as latitude and longitude bounds (square edges, not centres).
+  ext_text <- function(cells) {
+    la <- range(env$lat[cells]) + c(-1, 1) * G$res / 2; lo <- range(env$lon[cells]) + c(-1, 1) * G$res / 2
+    ns <- function(x) sprintf("%.2f°%s", abs(x), ifelse(x < 0, "S", "N")); ew <- function(x) sprintf("%.2f°%s", abs(x), ifelse(x < 0, "W", "E"))
+    sprintf("%s to %s, %s to %s", ns(la[1]), ns(la[2]), ew(lo[1]), ew(lo[2]))
+  }
+  # Spread behind one row's value: quantiles of its square-month values (one square in one month), and its value in
+  # each year (each season-year when broken down by season), whose range and standard deviation show how much the
+  # value moves from year to year.
+  year_groups <- function() if (identical(input$cmp_split, "season")) M_SYEAR else M_YEAR
+  row_stats <- function(t, L) {
+    if (!length(t$cells) || !length(t$idx)) return(NULL)
+    C <- cube(t$id); md <- min_den(t$id); g <- year_groups()[t$idx]
+    num <- C$num[t$cells, t$idx, drop = FALSE]; den <- C$den[t$cells, t$idx, drop = FALSE]
+    sm <- finish(L, num, den, md); sm <- sm[is.finite(sm)]
+    yv <- finish(L, rowsum(colSums(num), g)[, 1], rowsum(colSums(den), g)[, 1], md); yv <- yv[is.finite(yv)]
+    list(n = length(sm), q = if (length(sm)) quantile(sm, c(0.1, 0.25, 0.5, 0.75, 0.9), names = FALSE) else rep(NA_real_, 5),
+         ny = length(yv), yr = if (length(yv)) range(yv) else c(NA_real_, NA_real_), ysd = if (length(yv) > 1) sd(yv) else NA_real_)
+  }
+  spread_text <- function(t, u) { st <- t$st
+    if (is.null(st) || !st$n) return("")
+    yrs <- if (identical(input$cmp_split, "season")) "season-years" else "years"
+    sprintf(" Median %s; middle 50%% %s to %s, middle 80%% %s to %s (%s square-months).%s", fmt(st$q[3], u), fmt(st$q[2]), fmt(st$q[4], u),
+            fmt(st$q[1]), fmt(st$q[5], u), format(st$n, big.mark = ","),
+            if (st$ny > 1) sprintf(" Over %d %s the value ranged %s to %s (SD %s).", st$ny, yrs, fmt(st$yr[1]), fmt(st$yr[2], u), fmt(st$ysd, u))
+            else if (st$ny == 1) sprintf(" One %s only, so no year-to-year spread.", sub("s$", "", yrs)) else "") }
+  # What, when and where, in words: the caption of a comparison in the report.
+  cmp_context <- function(r) {
+    L <- r$layer; rows <- r$rows; w <- month_label(mon_sel())
+    pk <- setdiff(unique(vapply(rows, `[[`, "", "pkey")), "s")
+    when <- vapply(pk, function(p) switch(p, a = sprintf("period 1 is %s, %s", year_label(input$years), w),
+                                          b = sprintf("period 2 is %s, %s", year_label(input$years_b), w),
+                                          clim = sprintf("all years is %s, %s", year_label(range(YEARS)), w)), "")
+    seas <- switch(input$cmp_split %||% "season",
+      season = "Seasons: winter is December to February (a December counts with the January and February after it), spring March to May, summer June to August, autumn September to November; each season uses only its months that fall in the period, so a period that starts in January or ends in December has partial winters at its ends. ",
+      month = "Each month uses only that calendar month of the period's years. ", "")
+    keys <- unique(vapply(rows, `[[`, "", "key"))
+    where <- vapply(keys, function(k) { t <- rows[[match(k, vapply(rows, `[[`, "", "key"))]]
+      if (t$pkey == "s") return(sprintf("%s is the single %s square and month of that sighting", t$label, CELL_TEXT))
+      if (!length(t$cells)) return(sprintf("%s is not marked", t$label))
+      sprintf("%s is %s %s squares, %s", if (k == "whole") sprintf("Whole map (the %s grid)", REGION_NAME) else t$label,
+              format(length(t$cells), big.mark = ","), CELL_TEXT, ext_text(t$cells)) }, "")
+    paste0(sprintf("%s (%s). Each value is %s. ", L$label, L$units, value_how(L)),
+           if (length(when)) paste0("When: ", paste(when, collapse = "; "), ". ") else "", seas,
+           "Where: ", paste(where, collapse = "; "), ". ",
+           sprintf("Spread: the median and middle 50%% and 80%% are of the square-month values (one %s square in one month); the yearly range and SD are of the place's value in each %s. ",
+                   CELL_TEXT, if (identical(input$cmp_split, "season")) "season-year" else "year"),
+           "Within each season or month, rows are ranked highest first and each difference is from the highest.")
+  }
+  # A title that says what, by what, where and when: "Bottom temperature by season: Jordan Basin (A), Whole map; period 1 (2024–2025)".
+  cmp_title <- function(r) {
+    rows <- r$rows; labs <- unique(vapply(rows, `[[`, "", "label")); pk <- setdiff(unique(vapply(rows, `[[`, "", "pkey")), "s")
+    by <- switch(input$cmp_split %||% "season", season = " by season", month = " by month", "")
+    pers <- vapply(pk, function(p) switch(p, a = sprintf("period 1 (%s)", year_label(input$years)), b = sprintf("period 2 (%s)", year_label(input$years_b)),
+                                          clim = "all years"), "")
+    sprintf("%s%s: %s%s", r$layer$label, by, paste(labs, collapse = ", "), if (length(pers)) paste0("; ", paste(pers, collapse = ", ")) else "")
+  }
+  cmp_result_for <- function(id) {
+    rows <- cmp_rows_for(id); L <- all_layers()[[id]]; u <- L$units
+    rows <- lapply(rows, function(t) { t$st <- row_stats(t, L); t }); mp <- length(input$cmp_per) > 1
     # Everything picked is compared with everything else. Within each season or month (or the whole period), the
     # highest value is the yardstick: each other row is given as its difference from the highest, the table and the
     # difference chart rank by it, and the year-to-year check takes every pair.
@@ -1917,30 +2004,34 @@ server <- function(input, output, session) {
       n_part <- sum(parts == t$part)
       if (is_ref[k]) sprintf("%s%s: %s%s.", part_label(t), row_label(t, mp), fmt(t$v, u), if (n_part > 1 && is.finite(t$v)) ", the highest" else "")
       else sentence(t) }, "")
+    lines_full <- paste0(lines, vapply(ord, function(k) spread_text(rows[[k]], u), ""))   # with the spread: for the report
     first <- if (length(others)) others[[1]] else ref; fref <- ref_of(first)
     v <- if (length(others)) first$v - fref$v else ref$v
     x <- vapply(rows, `[[`, 0, "v"); x <- x[is.finite(x)]
     summary <- if (length(x) > 2 && !any(nzchar(parts))) sprintf("Across these %d: mean %s, lowest %s, highest %s, range %s.", length(x), fmt(mean(x), u),
                                           fmt(min(x), u), fmt(max(x), u), fmt(diff(range(x)), u)) else NULL
     list(v = v, units = u, text = fmt(v, u), layer = L, rows = rows, ref = ri, is_ref = is_ref, ref_of = ref_of, lines = lines, summary = summary,
+         lines_full = lines_full,
          short = if (!length(others)) ref$short else if (first$pkey != ref$pkey && first$pkey != "s")
                    sprintf("%s (%s) − %s (%s)", first$short, sub("Period ", "P", first$period), ref$short, sub("Period ", "P", ref$period))
                  else sprintf("%s − %s", first$short, ref$short),
          desc = if (length(others)) sprintf("%s, %s", L$label, sub("\\.$", "", lines[1])) else sprintf("%s in %s", L$label, row_label(ref, mp)),
          terms = rows, private = any(startsWith(input$cmp_sel, "S:")) || identical(L$src, "dmr"))
-  })
-  output$cmp_out <- renderUI({
-    things <- input$cmp_sel; per <- input$cmp_per
-    if (!length(things)) return(div(class = "small text-muted", "Pick at least one place above to get an answer."))
-    if (!length(per) && !all(startsWith(things, "S:"))) return(div(class = "small text-muted", "Pick at least one period above to get an answer."))
-    r <- cmp_result()
+  }
+  cmp_results <- reactive({ ids <- cmp_ids(); req(length(ids)); setNames(lapply(ids, cmp_result_for), ids) })
+  # The chart, the Periods card's comparison line and the chart's report item use one variable: the one picked above the chart.
+  chart_pick <- reactiveVal(NULL)   # the variable picked above the chart, or the one just added
+  observeEvent(input$cmp_chart_var, chart_pick(input$cmp_chart_var))
+  chart_id <- reactive({ ids <- cmp_ids(); v <- chart_pick(); if (length(v) && v %in% ids) v else ids[1] })
+  cmp_result <- reactive(cmp_results()[[chart_id()]])
+  answer_ui <- function(r) {
     sp <- switch(input$cmp_split %||% "season", season = " Each season uses only its own months of the period.", month = " Each month uses only that month of the period's years.", "")
     div(class = "cmp-answer", div(class = "cmp-answer-head", r$layer$label),
         div(class = "small text-muted mb-1", sprintf("Each value is %s (%s).%s", value_how(r$layer), r$layer$units, sp)),
         tags$ul(lapply(r$lines, tags$li)), if (!is.null(r$summary)) div(class = "small text-muted", r$summary))
-  })
-  output$cmp_table <- renderUI({
-    r <- cmp_result(); u <- r$units; split <- any(nzchar(vapply(r$rows, `[[`, "", "part")))
+  }
+  table_ui <- function(r) {
+    u <- r$units; split <- any(nzchar(vapply(r$rows, `[[`, "", "part")))
     vv <- vapply(r$rows, `[[`, 0, "v"); pp <- vapply(r$rows, `[[`, "", "part")
     ord <- order(match(pp, unique(pp)), -ifelse(is.finite(vv), vv, -Inf))
     body <- lapply(ord, function(i) { t <- r$rows[[i]]; is_ref <- r$is_ref[i]; ref <- r$ref_of(t)
@@ -1950,19 +2041,21 @@ server <- function(input, output, session) {
         tags$td(span(class = "dot", style = sprintf("background:%s", t$col)), t$label), tags$td(t$period),
         tags$td(class = "num", fmt(t$v, u)),
         tags$td(class = "num", if (is_ref) span(class = "ref-tag", if (sum(pp == t$part) > 1) "highest" else "") else if (is.finite(d)) sprintf("%s%s", if (d > 0) "+" else if (d < 0) "−" else "", fmt(abs(d), u)) else "–"),
-        tags$td(class = "num", if (is_ref || !is.finite(pc)) "" else sprintf("%s%s%%", if (pc > 0) "+" else if (pc < 0) "−" else "", fmt(abs(pc)))))
+        tags$td(class = "num", if (is_ref || !is.finite(pc)) "" else sprintf("%s%s%%", if (pc > 0) "+" else if (pc < 0) "−" else "", fmt(abs(pc)))),
+        tags$td(class = "num spread", title = if (!is.null(t$st) && t$st$n) trimws(spread_text(t, u)) else NULL,
+                if (!is.null(t$st) && t$st$n) sprintf("%s–%s", fmt(t$st$q[2]), fmt(t$st$q[4])) else "–"))
     })
     tags$table(class = "table table-sm cmp-tbl", tags$thead(tags$tr(lapply(c(if (split) switch(input$cmp_split, season = "Season", month = "Month"),
-                                                                             "Place", "When", "Value", "Below the highest", "%"), tags$th))),
+                                                                             "Place", "When", "Value", "Below the highest", "%", "Middle 50%"), tags$th))),
                tags$tbody(body))
-  })
+  }
   # Does the difference hold from year to year? Each year is one sample: the row and its reference are computed for
   # every year (season-years when broken down by season, so a winter runs December to February). Same period: the
   # yearly differences are paired; a 95% interval from the t distribution, and how many years go the same way.
   # Different periods: the two sets of years are compared with Welch's t interval. Squares and months within a year
   # are not counted as separate samples, since neighbors in space and time are not independent.
-  output$cmp_sure <- renderUI({
-    r <- cmp_result(); L <- r$layer; u <- r$units; mp <- length(input$cmp_per) > 1
+  sure_res <- function(r) {
+    L <- r$layer; u <- r$units; mp <- length(input$cmp_per) > 1
     grp <- if (identical(input$cmp_split, "season")) M_SYEAR else M_YEAR
     yv <- function(t) { if (!length(t$cells) || !length(t$idx)) return(numeric()); C <- cube(t$id); g <- grp[t$idx]
       v <- finish(L, rowsum(colSums(C$num[t$cells, t$idx, drop = FALSE]), g)[, 1], rowsum(colSums(C$den[t$cells, t$idx, drop = FALSE]), g)[, 1], min_den(t$id))
@@ -1990,15 +2083,33 @@ server <- function(input, output, session) {
       if (length(x) > 1) for (i in seq_len(length(x) - 1)) for (j in (i + 1):length(x)) pairs[[length(pairs) + 1]] <- list(x[[j]], x[[i]]) }
     if (!length(pairs)) return(NULL)
     more_pairs <- length(pairs) > 12; pairs <- head(pairs, 12)
-    res <- lapply(pairs, function(pr) one(pr[[1]], pr[[2]]))
-    badge <- c(every = "Holds every year", holds = "Clear difference", mostly = "Same way most years, not clear", unclear = "Not clear")
-    lab <- function(x) badge[[x$cls]]
+    list(res = lapply(pairs, function(pr) one(pr[[1]], pr[[2]])), more = more_pairs)
+  }
+  SURE_BADGE <- c(every = "Holds every year", holds = "Clear difference", mostly = "Same way most years, not clear", unclear = "Not clear")
+  sure_ui <- function(r) {
+    s <- sure_res(r); if (is.null(s)) return(NULL); res <- s$res; more_pairs <- s$more
+    lab <- function(x) SURE_BADGE[[x$cls]]
     div(class = "cmp-sure mt-2",
       div(class = "cmp-answer-head", "Does it hold year to year?"),
       tags$ul(class = "list-unstyled mb-1", lapply(res, function(x) tags$li(span(class = paste("sure-tag", if (x$cls == "every") "holds" else x$cls), lab(x)), " ", x$txt))),
       div(class = "small text-muted", "Each year counts as one sample. A difference is clear when its 95% interval does not include zero; ",
           "with few years the interval is wide. Squares and months within a year are not counted separately, because neighbors are alike.",
           if (more_pairs) " Only the first 12 pairs are shown; pick fewer places or periods to see the rest."))
+  }
+  # One block per variable in the question, each with its answer, its year-to-year check and its table.
+  output$cmp_blocks <- renderUI({
+    things <- input$cmp_sel; per <- input$cmp_per
+    if (!length(cmp_ids())) return(div(class = "small text-muted", "Pick at least one variable above to get an answer."))
+    if (!length(things)) return(div(class = "small text-muted", "Pick at least one place above to get an answer."))
+    if (!length(per) && !all(startsWith(things, "S:"))) return(div(class = "small text-muted", "Pick at least one period above to get an answer."))
+    lapply(cmp_results(), function(r)
+      div(class = "cmp-block", bslib::layout_columns(col_widths = c(7, 5), div(answer_ui(r), sure_ui(r)), table_ui(r))))
+  })
+  output$cmp_chart_var_ui <- renderUI({
+    ids <- cmp_ids(); if (length(ids) < 2) return(NULL); AL <- all_layers()
+    div(class = "chart-var", selectInput("cmp_chart_var", NULL, setNames(ids, vapply(AL[ids], `[[`, "", "label")),
+                                         selected = isolate(chart_id()), width = "230px"),
+        actionLink("cmp_to_ml", "all in one figure →", class = "small"))
   })
   # The answer drawn six ways, picked above the chart: values, dots, differences from the reference, the spread over
   # the squares of each place, the calendar months of each period, and year by year. A broken-down answer puts the
@@ -2064,7 +2175,7 @@ server <- function(input, output, session) {
     }
     do.call(plotly::layout, c(list(p), lay, list(legend = list(orientation = "h", y = -0.15), margin = list(t = 20))))
   })
-  cmp_srcs <- reactive(srcs_of(input$cmp_layer, if (any(startsWith(input$cmp_sel %||% "", "S:"))) "dmr"))
+  cmp_srcs <- reactive(srcs_of(chart_id(), if (any(startsWith(input$cmp_sel %||% "", "S:"))) "dmr"))
 
   # ---- Layers & areas: several layers, several areas, with ranges ------------------------------------------------
   # Values are square-months: each square (at the sidebar's square size) in each month, pooled over the cells of the
@@ -2087,6 +2198,21 @@ server <- function(input, output, session) {
     ch <- ml_area_choices(); cur <- isolate(input$ml_areas); marked <- paste0("R:", names(region_list()))
     sel <- if (length(cur) && all(cur %in% unlist(ch))) cur else if (length(marked)) marked else "whole"
     updateSelectizeInput(session, "ml_areas", choices = ch, selected = sel)
+  })
+  # "＋ Add a variable" beside the comparison chart adds it to the question (up to four) and draws it in the chart.
+  observe({ updateSelectizeInput(session, "cmp_addvar", choices = layer_choices(), selected = character(0)) })
+  observeEvent(input$cmp_addvar, {
+    id <- input$cmp_addvar; req(nzchar(id %||% ""), id %in% names(all_layers()))
+    updateSelectizeInput(session, "cmp_layer", selected = head(unique(c(input$cmp_layer, id)), 4))
+    updateSelectizeInput(session, "cmp_addvar", selected = character(0))
+    chart_pick(id)
+  })
+  # "all in one figure": Layers & areas with the question's variables and places (pinned sightings are not areas).
+  observeEvent(input$cmp_to_ml, {
+    updateSelectizeInput(session, "ml_layers", selected = head(cmp_ids(), 4))
+    areas <- intersect(input$cmp_sel, unlist(ml_area_choices(), use.names = FALSE))
+    updateSelectizeInput(session, "ml_areas", selected = if (length(areas)) areas else "whole")
+    bslib::nav_select("tabs", "Layers & areas")
   })
   # An area joins the chart when it is marked and leaves it when it is cleared; the whole map gives way to the first area.
   ml_marked_prev <- character()
@@ -2205,7 +2331,7 @@ server <- function(input, output, session) {
     div(class = "mt-2", tags$table(class = "table table-sm small ml-tbl mb-1",
       tags$thead(tags$tr(lapply(c("Layer", "Area", "Value for the area", "Typical square-month (median)", paste("Square-months,", ml_range_label()), "Middle 50% of square-months", "Square-months with data"), tags$th))),
       tags$tbody(rows)),
-      div(class = "small text-muted", sprintf("Period 1 (%s). Value for the area: all its data pooled over space and time, the mean of every value for averaged layers and the total for counts and effort (as in 2 Periods → Values in each area). The other columns spread the area into square-months, one %s square in one month, and describe them: their median, range and middle half.",
+      div(class = "small text-muted", sprintf("Period 1 (%s). Value for the area: all its data pooled over space and time, the mean of every value for averaged layers and the total for counts and effort (as in Periods → values in each area). The other columns spread the area into square-months, one %s square in one month, and describe them: their median, range and middle half.",
                                               win_text(), names(BLOCK_SIZES)[BLOCK_SIZES == blk()$k] %||% "map")))
   })
   output$src_ml <- renderUI({ ids <- intersect(input$ml_layers, names(all_layers())); req(length(ids) > 0); src_line(all_layers()[ids]) })
@@ -2239,7 +2365,7 @@ server <- function(input, output, session) {
                                win_text(), if (length(region_list())) "inside the marked areas" else "whole map"),
              srcs = srcs_of(c(input$rel_x, input$rel_y))) },
       cmp_plot = { r <- cmp_result()
-        list(title = sprintf("%s: comparison", r$layer$label), caption = paste(c(r$lines, r$summary), collapse = " "), srcs = cmp_srcs()) },
+        list(title = cmp_title(r), lines = c(r$lines_full, r$summary), caption = cmp_context(r), srcs = cmp_srcs()) },
       ml_plot = { ids <- intersect(input$ml_layers, names(all_layers())); AL <- all_layers()
         list(title = sprintf("%s by area", paste(vapply(AL[ids], `[[`, "", "label"), collapse = ", ")),
              caption = sprintf("%s in %s. %s. Values are square-months at %s; %s.", paste(vapply(AL[ids], function(l) sprintf("%s (%s)", l$label, l$units), ""), collapse = "; "),
@@ -2274,10 +2400,12 @@ server <- function(input, output, session) {
     if (is.null(ctx)) { showNotification("Draw the chart first, then add it.", type = "warning"); return() }
     add_item(c(ctx, list(kind = "chart", img = e$img)))
   })
-  observeEvent(input$cmp_report, {
-    r <- cmp_result()
-    add_item(list(kind = "result", title = sprintf("%s: comparison", r$layer$label), caption = sprintf("Measured against %s.", row_label(r$rows[[r$ref]], length(input$cmp_per) > 1)),
-                  lines = c(r$lines, r$summary), srcs = cmp_srcs()))
+  observeEvent(input$cmp_report, {   # one report item per variable in the question
+    for (id in names(cmp_results())) { r <- cmp_results()[[id]]; sr <- sure_res(r)
+      add_item(list(kind = "result", title = cmp_title(r), caption = cmp_context(r),
+                    lines = c(r$lines_full, r$summary,
+                              if (!is.null(sr)) sprintf("Year to year, %s: %s", tolower(vapply(sr$res, function(x) SURE_BADGE[[x$cls]], "")), vapply(sr$res, `[[`, "", "txt"))),
+                    srcs = srcs_of(id, if (any(startsWith(input$cmp_sel %||% "", "S:"))) "dmr"))) }
   })
   observeEvent(input$rep_go, bslib::nav_select("nav", "Report"))
   observeEvent(input$rep_note, { e <- input$rep_note; it <- report()

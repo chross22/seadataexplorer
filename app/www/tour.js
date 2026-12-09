@@ -11,10 +11,10 @@
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const q = (sel) => document.querySelector(sel);
   function showNav(name) { const a = q(`#nav a[data-value="${name}"]`); if (a && !a.classList.contains("active")) bootstrap.Tab.getOrCreateInstance(a).show(); }
-  function showStep(v) { showNav("Compare places & times"); const a = q(`#csteps a[data-value="${v}"]`); if (a && !a.classList.contains("active")) bootstrap.Tab.getOrCreateInstance(a).show(); }
-  function showTab(name) { showStep("answer"); const a = q(`#tabs a[data-value="${name}"]`); if (a && !a.classList.contains("active")) bootstrap.Tab.getOrCreateInstance(a).show(); }
+  function showStep() { showNav("Analyze data"); }   // Analyze data is one page: the question, places and periods, charts
+  function showTab(name) { showStep(); const a = q(`#tabs a[data-value="${name}"]`); if (a && !a.classList.contains("active")) bootstrap.Tab.getOrCreateInstance(a).show(); }
   function openPanel(title) {
-    const cur = q("#nav a.active"); if (cur && ["Data", "How to use"].includes(cur.getAttribute("data-value"))) showNav("Explore");
+    const cur = q("#nav a.active"); if (cur && ["Data", "How to use", "Analyze data", "Report"].includes(cur.getAttribute("data-value"))) showNav("Explore");   // the sidebar is on Explore only
     const item = q(`.accordion-item[data-value="${title}"]`); if (!item) return;
     const btn = item.querySelector(".accordion-button"); if (btn && btn.classList.contains("collapsed")) btn.click();
   }
@@ -29,7 +29,7 @@
   const group = (sel) => () => { const el = q(sel); return el ? (el.closest(".form-group, .shiny-input-container") || el) : null; };
 
   // ---- Steps -------------------------------------------------------------------------------------------------------
-  const CMP = "Compare places & times";
+  const CMP = "Analyze data";
   // What this copy of the app holds (set by app.R): the region's name and whether the built-in sources are present.
   // Steps with `needs` are skipped when that part of the page is absent, as in a copy where every layer is connected.
   const SD = window.SEA_DATA || { region: "Gulf of Maine", builtin: true };
@@ -42,8 +42,9 @@
     { target: () => q("#nav"), before: () => showNav("Explore"), place: "bottom",
       title: "Two ways to work",
       text: "<b>Explore</b> is for looking: one map of a layer, and the history of any square you click. " +
-            "<b>Compare places &amp; times</b> is for questions such as <i>is Jordan Basin warmer than Wilkinson Basin?</i> " +
-            "or <i>how different was 2024 from the long-term average?</i> The sidebar on the left serves both." },
+            "<b>Analyze data</b> is for questions such as <i>is Jordan Basin warmer than Wilkinson Basin?</i> " +
+            "or <i>how different was 2024 from the long-term average?</i> The sidebar on the left serves Explore; Analyze data has its " +
+            "own period and layer controls, which move with the sidebar's." },
     { target: group("#layer"), before: () => openPanel("Map layer"), place: "right",
       title: "1. Pick what to map",
       text: "Every data set is a <b>layer</b>. The list is grouped by where the data come from" +
@@ -70,9 +71,10 @@
       text: "Tick this to show Maine DMR sightings as dots. Click dots to <b>pin</b> them; <b>Compare sightings</b>, under the " +
             "Explore map, then shows the temperature and other conditions at each pinned sighting, side by side.",
       demo: () => setCheck("show_sightings", true) },
-    { target: () => q(".where-panel"), before: () => { setCheck("show_sightings", false); showStep("areas"); }, place: "right",
-      title: "4. Compare: mark areas",
-      text: "Compare works in three steps, one tab each: Areas, Periods, Compare. Pick an area (<b>A B C D</b>) in the " +
+    { target: () => q(".where-panel"), before: () => { setCheck("show_sightings", false); showStep(); }, place: "right",
+      title: "4. Analyze: mark places",
+      text: "Analyze data is one page: the question and its answer at the top, the places and periods it uses below, then the " +
+            "charts. In <b>Places</b>, pick an area (<b>A B C D</b>) in the " +
             "panel, then <b>drag a box</b> across the map; the squares it covers join that area. Click one square to add or remove it. " +
             "<b>Erase</b> removes squares and <b>Move map</b> lets you pan; the yellow line says what the next drag will do. " +
             "<b>📍 Named places</b> adds known places (several can be combined in one area), and <b>🔥 Find hotspots</b> marks the " +
@@ -80,21 +82,21 @@
             "<b>Show me</b> marks Jordan Basin as A and Wilkinson Basin as B.",
       demo: async () => { pickArea("A"); await wait(400); send("place_pick", "Jordan Basin"); await wait(900);
                           pickArea("B"); await wait(400); send("place_pick", "Wilkinson Basin"); } },
-    { target: () => q(".when-card"), before: () => showStep("periods"), place: "right",
-      title: "5. Compare: choose periods",
-      text: "<b>Period 1</b> is the time window from the sidebar. <b>Period 2</b> is a second span of years with the same months. " +
+    { target: () => q(".when-card"), before: () => showStep(), place: "left",
+      title: "5. Analyze: choose periods",
+      text: "<b>Period 1</b> is the same time window as Explore's sidebar: change it here or there and both follow. <b>Period 2</b> is a second span of years with the same months. " +
             "The map and boxes can show period 1, its <b>anomaly</b> (how it differs from the long-term average), or the " +
             "<b>change</b> from period 1 to period 2.",
-      demo: () => setRadio("mode", "anom") },
-    { target: () => q(".results-card"), before: () => showStep("periods"), place: "left",
+      demo: () => setSelect("mode", "anom") },
+    { target: () => q(".results-card"), before: () => showStep(), place: "left",
       title: "6. Values in each area",
       text: "One line per area: its value, a bar on a shared scale, and the difference from area A. The last line is the " +
-            "comparison set in step 3, Compare (B minus A by default). An unmarked area's line starts marking it.",
-      demo: () => setRadio("mode", "mean") },
-    { target: () => q(".answer-card"), before: () => showStep("answer"), place: "top",
-      title: "7. Compare",
+            "comparison asked at the top of the page. An unmarked area's line starts marking it.",
+      demo: () => setSelect("mode", "mean") },
+    { target: () => q(".answer-card"), before: () => { showStep(); window.scrollTo({ top: 0, behavior: "smooth" }); }, place: "bottom",
+      title: "7. Analyze: ask the question",
       text: "Read the question as a sentence: <i>Compare</i> a layer <i>for</i> places <i>in</i> periods, and everything picked is compared with everything else. " +
-            "The layer need not be the one on the map: mark whale hotspots, then compare their sea temperature. Every place and " +
+            "The layer picked here is also the one the Places map shows, and Explore's map layer. Mark whale hotspots, then compare their sea temperature. Every place and " +
             "period is ranked from highest down, season by season by default, in words and in a table, with a check of whether " +
             "each pair's difference holds year after year. The chart below draws it six ways." },
     { target: tabsCard, before: () => showTab("Over time"), place: "top",
