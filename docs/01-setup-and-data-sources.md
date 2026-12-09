@@ -533,7 +533,7 @@ Data kept outside the computer running the app are reached in three ways.
 | A share link to one file | Downloaded over `https` by the connector. `direct_url()` (in `R/connectors.R`) turns a OneDrive, SharePoint, Dropbox or Google Drive share link into its direct-download form | The link must be open to anyone who has it. A file shared only within an organization needs a sign-in, which the connector cannot give: read it from the synced folder instead |
 | A server | Listed and fetched with the system `sftp` command (macOS, Linux and Windows 10 or later). Files are compared by name, size and time at each check | An SSH key: create one with `ssh-keygen -t ed25519` and add the public key (`~/.ssh/id_ed25519.pub`) to `~/.ssh/authorized_keys` on the server, or ask its administrator to. Passwords are not used or stored; a server is trusted on first contact and refused if its host key later changes |
 
-Reports are saved to the same places: Report tab → *Save to a cloud folder or server* writes the web page and the Word
+Reports are saved to the same places: Report tab → *Save to a cloud folder or server* writes the HTML and the Word
 document to a cloud folder, a folder on this computer or a server (SFTP), and remembers the choice in
 `app/data/prefs.rds`.
 
@@ -680,7 +680,7 @@ The copy was written with `scripts/make_template.sh` and checked on 2026-12-07:
 | Cloud folder (2026-12-08): a stand-in OneDrive folder listed with `seadata.cloud_folders`, browsed two folders down, whole folder connected | 175 of 200 rows placed; layer drawn on the map; private-data warning shown |
 | Server: an SFTP server on 127.0.0.1 with a key, a folder of two files (one name with a space) | Listed and fetched; 175 of 200 rows placed; a third file added on the server was picked up by *Check for new data now* (239 rows); a wrong key gave "Permission denied (publickey)" |
 | Share links | Dropbox, Google Drive, OneDrive and SharePoint links rewritten to their download form; other addresses unchanged |
-| Report saved to the stand-in cloud folder | Web page and Word document written to `Reports/`; downloads disabled while the report is empty |
+| Report saved to the stand-in cloud folder | HTML and Word document written to `Reports/`; downloads disabled while the report is empty |
 | *Remove* on a connected source | Connector file deleted after confirmation; layers removed |
 | OBIS (2026-12-08): *Eubalaena glacialis* and *Calanus finmarchicus*, 2015–2020, from the form | *Check OBIS* reported 1,243 and 456 records over the map area, equal to the API's own totals; downloaded in the background; 1,699 of 1,699 records placed; layers drawn on the map; an unknown name reported as not known to OBIS |
 | OBIS paging: *Calanus*, 2015–2020, 500 records a request | 2,123 records, 2,123 distinct ids, equal to the API's total |

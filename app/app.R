@@ -685,14 +685,14 @@ compare <- div(class = "cmp-page",
 report_tab <- div(class = "container-lg py-3", style = "max-width: 1000px",
   bslib::card(bslib::card_header("Report"),
     p(class = "small text-muted", "Charts and comparison results added with ", tags$b("＋ Add to report"), " collect here. ",
-      "Reorder them, add a note under each, then download the report as a web page (it opens in any browser) or a Word ",
+      "Reorder them, add a note under each, then download the report as HTML (it opens in any browser) or a Word ",
       "document, or print it and save as PDF. The report holds pictures of the charts and the results in words; it contains no data tables."),
     bslib::layout_columns(col_widths = c(7, 5),
       textInput("rep_title", "Title", sprintf("%s: comparison report", REGION_NAME), width = "100%"),
       textInput("rep_author", "Prepared by", "", width = "100%")),
     textAreaInput("rep_intro", "Introduction (optional)", rows = 2, width = "100%"),
     div(class = "d-flex flex-wrap gap-2",
-        downloadButton("rep_dl", "Download report (web page)", class = "btn-primary"),
+        downloadButton("rep_dl", "Download report (HTML)", class = "btn-primary"),
         downloadButton("rep_docx", "Download report (Word)", class = "btn-primary"),
         actionButton("rep_print", "Print or save as PDF", class = "btn-outline-primary"),
         actionButton("rep_clear", "Remove everything", class = "btn-outline-secondary ms-auto")),
@@ -704,7 +704,7 @@ report_tab <- div(class = "container-lg py-3", style = "max-width: 1000px",
             placeholder = "Reports  (inside the chosen place; a full path for a folder on this computer)")),
         conditionalPanel("input.rep_dest == 'server'", style = "flex:2; min-width: 12rem",
           textInput("rep_host", "Server", prefs()$rep_host %||% "", placeholder = "user@host", width = "100%")),
-        actionButton("rep_save", "Save web page and Word document", class = "btn-outline-primary mb-3")),
+        actionButton("rep_save", "Save HTML and Word document", class = "btn-outline-primary mb-3")),
       div(class = "form-text", "Both files are written there with today's date in the name. A cloud folder is uploaded by its ",
           "sync app. A report with private data goes only where your organization allows those data."),
       uiOutput("rep_save_msg"))),
@@ -915,7 +915,7 @@ help_tab <- div(class = "container-lg py-3", style = "max-width: 900px",
               "each place's squares and latitude and longitude bounds, and the spread around each value (median, middle 50% and 80%, and the range and SD across years)."),
       tags$li(tags$b("Report:"), " ", tags$em("＋ Add chart to report"), " under any chart and ", tags$em("＋ Add result to report"),
               " next to a comparison collect items in the Report tab, each with a caption written from the chart's settings. ",
-              "Add notes, reorder, then download the report as a web page or a Word document, or print it to PDF. The report holds pictures and ",
+              "Add notes, reorder, then download the report as HTML or a Word document, or print it to PDF. The report holds pictures and ",
               "results in words, not data tables; items that use Maine DMR data are marked private."),
       if (HAS_PINS) tags$li(tags$b("Sightings:"), " tick ", tags$em("Show Maine DMR sightings as dots"), " and click dots to pin them; ",
               tags$em("Compare sightings"), ", under the Explore map, shows the temperature and other conditions at each ",
@@ -2519,7 +2519,7 @@ server <- function(input, output, session) {
     }))
   })
 
-  # The report as one self-contained web page: pictures embedded, no data, no scripts.
+  # The report as one self-contained HTML file: pictures embedded, no data, no scripts.
   report_html <- function() {
     it <- report(); esc <- htmltools::htmlEscape
     keys <- unique(unlist(lapply(it, `[[`, "srcs")))

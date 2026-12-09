@@ -118,8 +118,8 @@
     { target: () => q('#nav a[data-value="Report"]'), place: "bottom",
       title: "Build a report",
       text: "Every chart has an <b>＋ Add chart to report</b> button, and comparisons have <b>＋ Add result to report</b>. " +
-            "The <b>Report</b> tab collects them with a caption written for you; add notes, reorder, then download it as a " +
-            "web page or a Word document, or print it to PDF. It holds pictures and results, not data tables." },
+            "The <b>Report</b> tab collects them with a caption written for you; add notes, reorder, then download it as " +
+            "HTML or a Word document, or print it to PDF. It holds pictures and results, not data tables." },
     { needs: '.accordion-item[data-value="Marine mammal options (Maine DMR)"]', target: () => q('.accordion-item[data-value="Marine mammal options (Maine DMR)"]'), before: () => openPanel("Marine mammal options (Maine DMR)"), place: "right",
       title: "Survey options",
       text: "Choose species or groups, vessel or aerial surveys, and the least survey effort a square needs before a rate is " +
