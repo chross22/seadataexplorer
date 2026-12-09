@@ -154,3 +154,24 @@
     const a = document.querySelector("#nav a.active"); if (a) sidebarFor(a.getAttribute("data-value"));
   });
 })();
+
+// Scroll-wheel zoom on the maps. Off at first, so the wheel scrolls the page past a map. A click on a map turns it
+// on for that map; moving the pointer off the map turns it off again. A wheel turn over a map that is off shows a
+// short hint. The + and - buttons, pinch zoom and double-click zoom work throughout.
+(function () {
+  "use strict";
+  const mapOf = c => { const w = window.HTMLWidgets && c.id && HTMLWidgets.find("#" + c.id); return w && w.getMap ? w.getMap() : null; };
+  document.addEventListener("click", e => {
+    const c = e.target.closest && e.target.closest(".leaflet-container"); if (!c) return;
+    const m = mapOf(c); if (m && !m.scrollWheelZoom.enabled()) { m.scrollWheelZoom.enable(); c.classList.add("wheel-on"); c.classList.remove("wheel-hint"); }
+  }, true);
+  document.addEventListener("mouseout", e => {
+    const c = e.target.closest && e.target.closest(".leaflet-container"); if (!c || c.contains(e.relatedTarget)) return;
+    const m = mapOf(c); if (m && m.scrollWheelZoom.enabled()) { m.scrollWheelZoom.disable(); c.classList.remove("wheel-on"); }
+  });
+  let t = null;
+  document.addEventListener("wheel", e => {
+    const c = e.target.closest && e.target.closest(".leaflet-container"); if (!c || c.classList.contains("wheel-on")) return;
+    c.classList.add("wheel-hint"); clearTimeout(t); t = setTimeout(() => c.classList.remove("wheel-hint"), 1400);
+  }, { passive: true });
+})();

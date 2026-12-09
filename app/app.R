@@ -1252,7 +1252,8 @@ server <- function(input, output, session) {
 
   # ---- Maps -----------------------------------------------------------------------------------------------------
   # Two maps of the same layer: "map" (Explore) and "cmap" (Compare). A map is drawn once its tab is first shown.
-  base_map <- function() leaflet::leaflet(options = leaflet::leafletOptions(preferCanvas = TRUE)) |>
+  # The scroll wheel scrolls the page, not the map, until the map is clicked (app/www/explorer.js, end).
+  base_map <- function() leaflet::leaflet(options = leaflet::leafletOptions(preferCanvas = TRUE, scrollWheelZoom = FALSE)) |>
     leaflet::addProviderTiles("Esri.WorldGrayCanvas") |>
     leaflet::fitBounds(G$xmin, G$ymin, G$xmax, G$ymax) |>
     leaflet::addScaleBar("bottomleft", options = leaflet::scaleBarOptions(imperial = FALSE))

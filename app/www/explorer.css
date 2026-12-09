@@ -228,3 +228,9 @@ body.no-sidebar .bslib-sidebar-layout {--_sidebar-width: 0px !important; grid-te
 .sure-tag.holds {background: #dcefe3; color: #1d5e36;}
 .sure-tag.mostly {background: #e6eef8; color: #24496f;}
 .sure-tag.unclear {background: #eeecef; color: #55515e;}
+
+/* Scroll-wheel zoom hint on a map not yet clicked (explorer.js, end). */
+.leaflet-container::after {content: "Click the map to zoom with the scroll wheel"; position: absolute; inset: 0; z-index: 1000;
+  display: flex; align-items: center; justify-content: center; background: rgba(29,27,46,0.35); color: #fff; font-weight: 600;
+  font-size: 1rem; pointer-events: none; opacity: 0; transition: opacity 0.25s;}
+.leaflet-container.wheel-hint::after {opacity: 1;}
