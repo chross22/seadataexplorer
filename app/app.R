@@ -357,6 +357,14 @@ DMR_LAYERS <- list(
                      group = "Marine mammals — Maine DMR surveys", stat = "ratio", scale = 100, palette = "plasma"),
   "dmr:effort" = list(id = "dmr:effort", label = "Marine mammals: survey effort", units = "km on watch",
                       group = "Marine mammals — Maine DMR surveys", stat = "sum", scale = 1, palette = "viridis"))
+# One layer per whale species: that species' sightings on watch per 100 km on watch, whatever species the sidebar picks
+# (the sidebar's platforms and least effort still apply). Named whales only (not "unidentified" records), most
+# sighted first; the pilot whale, listed by the surveys with dolphins, is a whale and is included.
+WHALE_SP <- med$species[(group == "Large whales" & !startsWith(code, "UN")) | code == "PIWH"][order(-n_sightings)]
+for (i in seq_len(nrow(WHALE_SP))) { w <- WHALE_SP[i]; id <- paste0("dmr:sp:", w$code)
+  DMR_LAYERS[[id]] <- list(id = id, label = sprintf("%s: sightings per 100 km", w$name), units = "sightings / 100 km",
+                           group = "Whales by species — Maine DMR surveys", stat = "ratio", scale = 100, palette = "plasma",
+                           species = w$code, n_sightings = w$n_sightings) }
 for (k in names(DMR_LAYERS)) DMR_LAYERS[[k]] <- modifyList(list(log = FALSE, static = FALSE, src = "dmr",
   source = sprintf("Maine DMR marine mammal vessel and aerial surveys (%s)", med$source)), DMR_LAYERS[[k]])
 # EcoMon: the mean over tows of the density of the taxa chosen (num = summed densities, den = tows). Densities span
@@ -1143,6 +1151,8 @@ server <- function(input, output, session) {
     s <- med$sightings[on_effort & platform %in% input$platform & code %in% species_codes(input$species)]
     list(animals = dense(s$cell, s$month, s$number), groups = dense(s$cell, s$month, rep(1, nrow(s))))
   })
+  # One species' sightings on watch, for the whale-by-species layers (the sidebar's species picker does not apply).
+  dmr_sp <- function(code_) { s <- med$sightings[on_effort & platform %in% input$platform & code == code_]; dense(s$cell, s$month, rep(1, nrow(s))) }
   eco_abund <- reactive({
     x <- rowSums(eco$dens[, taxon_cols(input$taxa), drop = FALSE])
     list(num = dense(eco$tows$cell, eco$tows$month, x), den = eco_ones)
@@ -1152,6 +1162,7 @@ server <- function(input, output, session) {
     if (id == "dmr:effort") return(list(num = dmr_eff(), den = matrix(1, NCELL, NM)))
     if (id == "dmr:rate") return(list(num = dmr_sig()$animals, den = dmr_eff()))
     if (id == "dmr:grate") return(list(num = dmr_sig()$groups, den = dmr_eff()))
+    if (startsWith(id, "dmr:sp:")) return(list(num = dmr_sp(sub("dmr:sp:", "", id)), den = dmr_eff()))
     if (id == "eco:abund") return(eco_abund())
     if (id == "eco:biovol") return(eco_biovol)
     if (id == "eco:tows") return(list(num = eco_ones, den = matrix(1, NCELL, NM)))
@@ -1253,9 +1264,10 @@ server <- function(input, output, session) {
   # A survey or plankton layer also depends on the options in Explore's sidebar; say which apply, with a way there.
   output$cmp_layer_opts <- renderUI({
     ids <- input$cmp_layer %||% ""
+    pooled <- ids[startsWith(ids, "dmr:") & !startsWith(ids, "dmr:sp:") & ids != "dmr:effort"]   # layers that use the sidebar's species
     txt <- if (any(startsWith(ids, "dmr:")) && HAS_DMR)
-      sprintf("Species: %s · %s · at least %s km on watch per square",
-              if (is.null(input$species) || "all" %in% input$species) "all" else paste(sub("^grp:", "all ", tolower(input$species)), collapse = ", "),
+      sprintf("%s%s · at least %s km on watch per square", if (length(pooled)) sprintf("Species: %s · ",
+              if (is.null(input$species) || "all" %in% input$species) "all" else paste(sub("^grp:", "all ", tolower(input$species)), collapse = ", ")) else "",
               paste(input$platform, collapse = " and "), input$min_km %|NA|% 0)
       else if (any(startsWith(ids, "eco:")) && HAS_ECO) paste("Taxa:", taxon_label(input$taxa))
     if (is.null(txt)) return(NULL)
