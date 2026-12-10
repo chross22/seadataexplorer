@@ -307,3 +307,38 @@ body.no-sidebar .bslib-sidebar-layout {--_sidebar-width: 0px !important; grid-te
 .map-mode select {font-size: 0.85rem;}
 .text-transform-none {text-transform: none; letter-spacing: 0;}
 .setup-grid #p1_months {margin-top: 0.1rem;}
+.setup-p2 {margin-top: 0.3rem; padding-top: 0.35rem; border-top: 1px dashed #e2e0ea;}
+.setup-p2 .form-group, .setup-p2 .shiny-input-container {margin-bottom: 0;}
+#area_hint:empty {display: none;}   /* no gap above the map when not marking areas */
+
+/* Explore map header: one title row and one quiet line */
+.card-header.emap-head {display: flex !important; flex-direction: column !important; align-items: stretch !important; gap: 0.25rem; padding: 0.6rem 1rem 0.55rem;}
+.emap-head > div:first-child {width: 100%;}
+.emap-title {font-weight: 600; font-size: 1.02rem; color: #1d1b2e;}
+.emap-sub {display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem 0.9rem; font-size: 0.8rem; color: #6b6880;}
+.emap-stat b {color: #1d1b2e;}
+.emap-hint {margin-left: auto; color: #8a879c;}
+.map-mode .form-group, .map-mode .shiny-input-container {margin-bottom: 0;}
+/* Sidebar: a one-line source, folded details, a normal-height colour picker */
+.layer-src {font-size: 0.8rem; line-height: 1.35; margin: -0.2rem 0 0.7rem;}
+.layer-about > summary {font-size: 0.78rem; color: #365C8D; cursor: pointer; margin-top: 0.15rem;}
+.shiny-input-container:has(#map_pal) .selectize-input {min-height: 0 !important; height: auto; padding-top: 0.4rem !important; padding-bottom: 0.4rem !important;}
+.shiny-input-container:has(#map_pal) .selectize-input .pal-opt {line-height: 1.4;}
+.shiny-input-container:has(#map_pal) .selectize-input {display: flex; align-items: center; flex-wrap: nowrap;}
+.shiny-input-container:has(#map_pal) .selectize-input > input {position: absolute; left: -9999px; width: 0 !important;}
+.emap-hint {margin-left: 0;}
+/* Plot-as menus, chart style popover, plotting code in the report */
+.plot-as .form-group, .plot-as .shiny-input-container {margin-bottom: 0;}
+.chart-style-btn {white-space: nowrap; margin-left: 0.4rem;}
+.rep-code {margin: 0.3rem 0 0.5rem; font-size: 0.82rem;}
+.rep-code > summary {color: #365C8D; cursor: pointer;}
+.rep-code pre {background: #f4f4f8; padding: 0.6rem; border-radius: 6px; max-height: 22rem; overflow: auto; font-size: 0.72rem;}
+/* Bigger headings: card titles, the map title, the sidebar sections and the Analyze data tabs */
+.card-header {font-size: 1.1rem;}
+.card-header > b {font-size: 1.15rem;}
+.emap-title {font-size: 1.25rem !important;}
+.code-preview {background: #f4f4f8; padding: 0.7rem; border-radius: 6px; max-height: 60vh; overflow: auto; font-size: 0.75rem;}
+.accordion-button {font-size: 1.02rem !important;}
+.panel-label, .cmp-setup-bar .panel-label, .bar-label, .cmp-answer-head {font-size: 0.82rem !important;}
+#atype .nav-link {font-size: 1.08rem;}
+.code-preview {white-space: pre-wrap; word-break: break-all;}

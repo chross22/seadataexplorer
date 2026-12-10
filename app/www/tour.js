@@ -13,7 +13,7 @@
   function showNav(name) { const a = q(`#nav a[data-value="${name}"]`); if (a && !a.classList.contains("active")) bootstrap.Tab.getOrCreateInstance(a).show(); }
   // Analyze data: a settings bar, then three kinds of analysis (Time series, Spatial, Space and time).
   function showType(name) { showNav("Analyze data"); const a = q(`#atype a[data-value="${name}"]`); if (a && !a.classList.contains("active")) bootstrap.Tab.getOrCreateInstance(a).show(); }
-  function showStep() { showType("Spatial"); }   // the Places map is on the Spatial tab
+  function showStep() { showType("Spatial"); }
   function showSp(name) { showStep(); const a = q(`#sp_tabs a[data-value="${name}"]`); if (a && !a.classList.contains("active")) bootstrap.Tab.getOrCreateInstance(a).show(); }
   function openPanel(title) {
     const cur = q("#nav a.active"); if (cur && ["Data", "How to use", "Analyze data", "Report"].includes(cur.getAttribute("data-value"))) showNav("Explore");   // the sidebar is on Explore only
@@ -73,12 +73,11 @@
       text: "Tick this to show Maine DMR sightings as dots. Click dots to <b>pin</b> them; <b>Compare sightings</b>, under the " +
             "Explore map, then shows the temperature and other conditions at each pinned sighting, side by side.",
       demo: () => setCheck("show_sightings", true) },
-    { target: () => q(".where-panel"), before: () => { setCheck("show_sightings", false); showStep(); }, place: "right",
-      title: "4. Analyze: mark places",
-      text: "Analyze data has a settings bar (variables, places, years and months) and three tabs: <b>Time series</b>, <b>Spatial</b> " +
-            "and <b>Space and time</b>. On the <b>Spatial</b> tab's map, pick an area (<b>A B C D</b>) in the " +
-            "panel, then <b>drag a box</b> across the map; the squares it covers join that area. Click one square to add or remove it. " +
-            "<b>Erase</b> removes squares and <b>Move map</b> lets you pan; the yellow line says what the next drag will do. " +
+    { target: () => q(".where-panel"), before: () => { setCheck("show_sightings", false); openPanel("Areas"); }, place: "right",
+      title: "4. Mark areas on the map",
+      text: "Areas are marked on the Explore map, from <b>Areas</b> in the sidebar. Pick an area (<b>A B C D</b>), then " +
+            "<b>drag a box</b> across the map; the squares it covers join that area. Click one square to add or remove it. " +
+            "<b>Erase</b> removes squares; <b>Move map</b> pans, and clicking a square then shows its history again. " +
             "<b>📍 Named places</b> adds known places (several can be combined in one area), and <b>🔥 Find hotspots</b> marks the " +
             "squares with the highest values of a layer, such as whale sightings, as areas. " +
             "<b>Show me</b> marks Jordan Basin as A and Wilkinson Basin as B.",
@@ -99,7 +98,7 @@
       title: "7. Spatial: places side by side",
       text: "<b>Spatial</b> compares places within the time window. <b>Places compared</b> shows each place's range of values " +
             "(box: middle 50%; whiskers: the range chosen), <b>Relationship</b> plots one layer against another, and " +
-            "<b>Area profiles</b> lists every layer for each area." },
+            "<b>Area statistics</b> lists every layer for each area." },
     { target: cardOf("#cmp_plot"), before: () => showType("Space and time"), place: "top",
       title: "8. Space and time: places across periods and seasons",
       text: "<b>Space and time</b> compares places across periods (the time window, a second span of years, or all years), broken " +
@@ -122,8 +121,9 @@
             "shown. <b>Zooplankton options</b>, just below, picks the plankton taxa." },
     { target: () => q('#nav a[data-value="Data"]'), place: "bottom",
       title: "9. Plug in your own data",
-      text: "The <b>Data</b> tab lists every source, and <b>Add a data source</b> connects a file, a folder or a web address. " +
-            "Sources you added update on their own when their data change." },
+      text: "The <b>Data</b> tab opens on <b>Add a data source</b>, which connects a file, a folder or a web address, and " +
+            "<b>Regions and places</b>, which takes a shapefile, GeoJSON, KML or CSV of polygons (lobster management zones, for example) " +
+            "and turns each polygon into a named place. Below them, every source is listed; sources you added update on their own when their data change." },
     { target: "#tour_start", place: "bottom",
       title: "That's the tour",
       text: "Start it again any time from here. The <b>How to use</b> tab has the same steps in writing." }

@@ -102,7 +102,7 @@ base map.
 ### 4.1 Uploaded places
 
 Places with real boundaries, such as lobster management zones, closed areas or lease areas, are added from a file in
-the app: Analyze data → Places → 📍 Named places → *＋ Add places from a file*. Each polygon becomes a named
+the app: Explore → Areas (sidebar) → 📍 Named places → *＋ Add places from a file*. Each polygon becomes a named
 place made of the grid squares whose centers fall inside it. A polygon too small to hold any square's center takes the
 squares it overlaps. Features with the same name are merged into one place. Places are then used like the places in
 `config/region.yml`: one click adds a place to the area being marked, several can be combined in one area, and each

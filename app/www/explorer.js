@@ -1,4 +1,4 @@
-// Sea Data Explorer: drawing areas on the Compare map, clickable value boxes, and the shared sidebar.
+// Sea Data Explorer: drawing areas on the Explore map, clickable value boxes, and the shared sidebar.
 //
 // Marking areas. The server sends `areas_cfg` (the area being marked, its color, the tool, and the square grid:
 // west edge, north edge, square size in degrees, and the ids of squares that hold ocean). With the Draw or Erase tool
@@ -64,7 +64,7 @@
   }
 
   function attach() {
-    const w = window.HTMLWidgets && HTMLWidgets.find("#cmap");
+    const w = window.HTMLWidgets && HTMLWidgets.find("#map");
     const m = w && w.getMap && w.getMap();
     if (!m || m === map) return;
     map = m;
@@ -81,7 +81,7 @@
     });
   });
 
-  // Hovering a named place outlines it on the Compare map before it is clicked.
+  // Hovering a named place outlines it on the map before it is clicked.
   let placePreview = null;
   document.addEventListener("mouseover", (e) => {
     const c = e.target.closest(".place-chip[data-bbox]");
@@ -105,7 +105,7 @@
     const vb = e.target.closest(".vb-pick");
     if (!vb) return;
     set("area_pick", vb.dataset.k);
-    const mc = document.querySelector(".where-card");
+    const mc = document.querySelector("#map");
     if (mc) mc.scrollIntoView({ behavior: "smooth", block: "start" });
   });
 
@@ -120,9 +120,21 @@
     b.disabled = true;
     try {
       const img = await Plotly.toImage(gd, { format: "png", width: 1000, height: Math.round(1000 * h / w), scale: 2 });
-      set("report_add", { plot: b.dataset.plot, img: img });
+      let fig = "";   // the figure as drawn, for the plotting code exported with it
+      try { fig = JSON.stringify({ data: gd.data, layout: gd.layout }); } catch (err) { fig = ""; }
+      set("report_add", { plot: b.dataset.plot, img: img, fig: fig });
       b.textContent = "✓ Added"; setTimeout(() => { b.textContent = "＋ Add chart to report"; }, 1500);
     } finally { b.disabled = false; }
+  });
+
+  // "</> Plotting code": the chart as drawn is sent to the server, which shows its R code in a window.
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest(".show-code");
+    if (!b) return;
+    const gd = document.getElementById(b.dataset.plot);
+    let fig = "";
+    try { if (gd && gd.data) fig = JSON.stringify({ data: gd.data, layout: gd.layout }); } catch (err) { fig = ""; }
+    set("code_preview", { plot: b.dataset.plot, fig: fig, t: Date.now() });
   });
 
   // "Print or save as PDF": the report page is printed from a hidden frame, so the app itself is not printed.

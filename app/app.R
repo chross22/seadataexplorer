@@ -198,6 +198,13 @@ ink_on <- function(col) {   # white or dark text, whichever contrasts with a bac
 }
 REGION_COL <- c(A = "#440154", B = "#39568C", C = "#1F988B", D = "#7AD151")
 PIN_COL <- "#1d1b2e"
+# What the Spatial map of Analyze data shows. Each view is computed per square from the layer over the window (period
+# 1): its value, how it differs from all years or from period 2, and three summaries of its yearly or monthly values.
+MAP_VIEWS <- c("Map shows: average" = "mean", "Difference from normal (all years)" = "anom",
+               "Change: period 1 minus period 2" = "change", "Trend per decade" = "trend",
+               "Year-to-year variability (SD)" = "sd", "Seasonal range (highest minus lowest month)" = "seas",
+               "Coverage: months with data" = "cover")
+MAP_DIVERGING <- c("anom", "change", "trend")   # drawn on a red-blue scale centred on zero
 # Colour schemes for the charts in Analyze data. "area" keeps the map's area and place colours; the others
 # give the series, in the order they are drawn, the scheme's colours in turn (greys, such as the whole map, stay grey).
 CHART_PALS <- c("Colours: as on the map" = "area", "Colour-blind safe (Okabe–Ito)" = "okabe", "Viridis" = "viridis",
@@ -206,6 +213,231 @@ chart_pal_cols <- function(name, n) switch(name,
   okabe = unname(grDevices::palette.colors(9, "Okabe-Ito"))[c(2:8)], viridis = grDevices::hcl.colors(max(n, 2), "viridis"),
   tableau = unname(grDevices::palette.colors(10, "Tableau 10")), dark2 = unname(grDevices::palette.colors(8, "Dark 2")),
   set1 = unname(grDevices::palette.colors(9, "Set 1")), character())
+# Plotting code for a report figure: the chart as drawn in the browser (Plotly's data and layout, after the colour,
+# plot type and style choices) written out as an R script that redraws it with the plotly package. The values are
+# embedded in the script, so it runs on its own. Hover text and Plotly's internal keys are left out.
+PLOT_TRACE_KEYS <- c("type", "mode", "x", "y", "name", "legendgroup", "showlegend", "marker", "line", "fill", "fillcolor", "opacity",
+                     "error_y", "error_x", "q1", "median", "q3", "lowerfence", "upperfence", "mean", "boxmean", "boxpoints", "width",
+                     "orientation", "base", "text", "textposition", "xaxis", "yaxis", "connectgaps")
+PLOT_AXIS_KEYS <- c("title", "type", "showgrid", "zeroline", "categoryorder", "categoryarray", "tickvals", "ticktext", "tickformat",
+                    "rangemode", "side", "overlaying", "anchor", "domain", "autorange", "range")
+PLOT_LAYOUT_KEYS <- c("title", "font", "legend", "showlegend", "barmode", "boxmode", "shapes", "annotations")
+plot_code <- function(fig, title = "", caption = "", srcs = "") {
+  f <- tryCatch(jsonlite::fromJSON(fig, simplifyVector = TRUE, simplifyDataFrame = FALSE, simplifyMatrix = FALSE), error = function(e) NULL)
+  if (is.null(f$data)) return(NULL)
+  tidy <- function(z) {
+    if (is.call(z) || is.name(z)) return(z)
+    if (is.list(z)) { if (!is.null(names(z))) z <- z[!startsWith(names(z), "_")]; return(lapply(z, tidy)) }
+    if (is.numeric(z)) signif(z, 5) else z }
+  dep <- function(z, indent = "  ") paste(deparse(tidy(z), width.cutoff = 100), collapse = paste0("\n", indent))
+  args <- function(z) sub("^list\\(", "", dep(z))
+  is_months <- function(v) is.character(v) && length(v) >= 6 && all(grepl("^\\d{4}-\\d{2}-01$", v)) &&
+    identical(as.character(seq(as.Date(v[1]), by = "month", length.out = length(v))), v)
+  used <- character(0)
+  vname <- function(nm) { b <- tolower(gsub("^_+|_+$", "", gsub("[^A-Za-z0-9]+", "_", nm %||% "")))
+    if (!nzchar(b) || grepl("^[0-9]", b)) b <- paste0("series_", b); b <- substr(b, 1, 30)
+    if (exists(b, envir = baseenv()) || b %in% c("p", "months_of", "ts")) b <- paste0(b, "_data")
+    v <- b; k <- 1; while (v %in% used) { k <- k + 1; v <- paste0(b, "_", k) }; used <<- c(used, v); v }
+  data_lines <- character(0); any_ts <- FALSE
+  trs <- vapply(f$data, function(tr) {
+    tr <- tr[intersect(PLOT_TRACE_KEYS, names(tr))]
+    if (!length(tr)) return("")
+    ty <- tr$type %||% "scatter"; md <- tr$mode %||% ""
+    # Plotly fills in defaults (error bars, marker colours, hover labels); only what changes the drawing is kept.
+    for (e in c("error_x", "error_y")) if (!is.null(tr[[e]]) && is.null(tr[[e]]$array) && is.null(tr[[e]]$value)) tr[[e]] <- NULL
+    if (ty == "scatter" && !grepl("markers", md)) tr$marker <- NULL
+    if (!grepl("text", md) && is.null(tr$textposition)) tr$text <- NULL
+    if (ty %in% c("bar", "box")) tr$mode <- NULL
+    for (k in c("xaxis", "yaxis")) if (identical(tr[[k]], substr(k, 1, 1))) tr[[k]] <- NULL
+    # The values go in named objects above the plotting code: a monthly run as a ts() (start year and month,
+    # 12 a year), any other series as plain vectors.
+    if (length(tr$y) > 1 || length(tr$x) > 1) {
+      v <- vname(tr$name)
+      if (is_months(tr$x) && is.numeric(unlist(tr$y)) && length(tr$y) == length(tr$x)) {
+        st <- as.integer(strsplit(tr$x[1], "-")[[1]][1:2]); any_ts <<- TRUE
+        data_lines <<- c(data_lines, sprintf("%s <- ts(%s,\n  start = c(%d, %d), frequency = 12)", v, dep(unlist(tr$y)), st[1], st[2]))
+        tr$x <- call("months_of", as.name(v)); tr$y <- call("as.numeric", as.name(v))
+      } else {
+        cols <- Filter(function(k) length(tr[[k]]) > 1 && is.atomic(tr[[k]]), c("x", "y", "q1", "median", "q3", "lowerfence", "upperfence", "mean"))
+        if (length(cols)) {
+          data_lines <<- c(data_lines, sprintf("%s <- data.frame(\n  %s)", v, paste(vapply(cols, function(k) paste(k, "=", dep(tr[[k]], "    ")), ""), collapse = ",\n  ")))
+          for (k in cols) tr[[k]] <- call("$", as.name(v), as.name(k))
+        }
+      }
+    }
+    paste0("p <- add_trace(p, ", args(tr)) }, "")
+  lay <- f$layout %||% list()
+  for (k in grep("^[xy]axis[0-9]*$", names(lay), value = TRUE)) {
+    a <- lay[[k]][intersect(PLOT_AXIS_KEYS, names(lay[[k]]))]
+    if (!isFALSE(a$autorange)) a$range <- NULL
+    if (isTRUE(all.equal(as.numeric(unlist(a$domain)), c(0, 1)))) a$domain <- NULL
+    a$autorange <- NULL; lay[[k]] <- a }
+  lay <- lay[c(intersect(PLOT_LAYOUT_KEYS, names(lay)), grep("^[xy]axis[0-9]*$", names(lay), value = TRUE))]
+  com <- function(x) if (nzchar(x %||% "")) paste0("# ", strwrap(x, 100), collapse = "\n") else NULL
+  paste(c(paste0("# ", title), com(caption), com(if (nzchar(srcs %||% "")) paste("Data:", srcs)),
+          sprintf("# Written by the Sea Data Explorer, %s. Needs the plotly package: install.packages(\"plotly\").", format(Sys.Date(), "%Y-%m-%d")),
+          "library(plotly)", "",
+          if (any_ts) c("# The first day of each month of a monthly series", "months_of <- function(x) seq(as.Date(sprintf(\"%d-%02d-01\", start(x)[1], start(x)[2])), by = \"month\", length.out = length(x))", ""),
+          if (length(data_lines)) c("# ---- Data", data_lines, ""),
+          "# ---- Plot", "p <- plot_ly()", trs[nzchar(trs)],
+          if (length(lay)) paste0("p <- layout(p, ", args(lay)),
+          "p   # htmlwidgets::saveWidget(p, \"figure.html\") saves it; plotly::save_image(p, \"figure.png\") needs kaleido"), collapse = "\n")
+}
+# The same figure as ggplot2 code: one geom per Plotly series (lines, points, bars, areas, steps, filled bands,
+# box plots from their statistics, error bars), colours and fills set by series name, the shaded period as a
+# rectangle, and the axis titles, font size, gridlines and legend position of the chart. Several panels are drawn
+# into one, so a chart with panels needs facet_wrap() added by hand.
+plot_code_gg <- function(fig, title = "", caption = "", srcs = "") {
+  f <- tryCatch(jsonlite::fromJSON(fig, simplifyVector = TRUE, simplifyDataFrame = FALSE, simplifyMatrix = FALSE), error = function(e) NULL)
+  if (is.null(f$data)) return(NULL)
+  hexcol <- function(x) {   # Plotly's rgb()/rgba() strings as hex colours R understands
+    if (!is.character(x) || length(x) != 1 || is.na(x)) return(NULL)
+    m <- regmatches(x, regexec("^rgba?\\(\\s*([0-9.]+)\\s*,\\s*([0-9.]+)\\s*,\\s*([0-9.]+)\\s*(?:,\\s*([0-9.]+))?", x, perl = TRUE))[[1]]
+    if (length(m) < 4) return(x)
+    a <- if (length(m) >= 5 && nzchar(m[5])) as.numeric(m[5]) else 1
+    grDevices::rgb(as.numeric(m[2]), as.numeric(m[3]), as.numeric(m[4]), if (a < 1) a * 255 else NULL, maxColorValue = 255) }
+  dep <- function(z, indent = "  ") paste(deparse(if (is.numeric(z)) signif(z, 5) else z, width.cutoff = 100), collapse = paste0("\n", indent))
+  is_months <- function(v) is.character(v) && length(v) >= 6 && all(grepl("^\\d{4}-\\d{2}-01$", v)) &&
+    identical(as.character(seq(as.Date(v[1]), by = "month", length.out = length(v))), v)
+  is_dates <- function(v) is.character(v) && length(v) > 0 && all(grepl("^\\d{4}-\\d{2}-\\d{2}", v[!is.na(v)]))
+  used <- character(0)
+  vname <- function(nm) { b <- tolower(gsub("^_+|_+$", "", gsub("[^A-Za-z0-9]+", "_", nm %||% "")))
+    if (!nzchar(b) || grepl("^[0-9]", b)) b <- paste0("series_", b); b <- substr(b, 1, 30)
+    if (exists(b, envir = baseenv()) || b %in% c("g", "months_of", "ts")) b <- paste0(b, "_data")
+    v <- b; k <- 1; while (v %in% used) { k <- k + 1; v <- paste0(b, "_", k) }; used <<- c(used, v); v }
+  data_lines <- character(0); geoms <- character(0); cols <- c(); fills <- c(); any_ts <- FALSE; any_date <- FALSE
+  for (tr in f$data) {
+    ty <- tr$type %||% "scatter"; md <- tr$mode %||% "lines"; nm <- tr$name %||% ""
+    lc <- hexcol(tr$line$color) %||% hexcol(tr$marker$color); fc <- hexcol(tr$fillcolor) %||% hexcol(tr$marker$color) %||% lc
+    v <- vname(nm); x <- tr$x; y <- unlist(tr$y)
+    if (ty == "box") {
+      st <- c("q1", "median", "q3", "lowerfence", "upperfence")
+      if (!all(st %in% names(tr))) next
+      data_lines <- c(data_lines, sprintf("%s <- data.frame(x = %s, q1 = %s, median = %s, q3 = %s, low = %s, high = %s%s)", v, dep(unlist(x)),
+        dep(unlist(tr$q1)), dep(unlist(tr$median)), dep(unlist(tr$q3)), dep(unlist(tr$lowerfence)), dep(unlist(tr$upperfence)),
+        if (!is.null(tr$mean)) paste0(", mean = ", dep(unlist(tr$mean))) else ""))
+      geoms <- c(geoms, sprintf("  geom_boxplot(data = %s, aes(x = x, lower = q1, middle = median, upper = q3, ymin = low, ymax = high, fill = %s), stat = \"identity\", colour = %s, alpha = 0.35, width = 0.6)",
+                                v, dep(nm), dep(lc %||% "grey30")),
+                if (!is.null(tr$mean)) sprintf("  geom_point(data = %s, aes(x = x, y = mean), shape = 5, size = 2.5, colour = %s)", v, dep(lc %||% "grey30")))
+      fills[nm] <- fc %||% "grey60"; next
+    }
+    if (is.null(x) || !length(y)) next
+    # the values
+    if (is_months(x) && length(x) == length(y)) {
+      st <- as.integer(strsplit(x[1], "-")[[1]][1:2]); any_ts <- TRUE
+      data_lines <- c(data_lines, sprintf("%s <- ts(%s,\n  start = c(%d, %d), frequency = 12)", v, dep(y), st[1], st[2]))
+      dat <- sprintf("data.frame(x = months_of(%s), y = as.numeric(%s))", v, v)
+    } else {
+      xs <- if (is_dates(x)) { any_date <- TRUE; sprintf("as.Date(%s)", dep(substr(unlist(x), 1, 10))) } else dep(unlist(x))
+      extra <- if (!is.null(tr$error_y$array)) sprintf(",\n  lo = %s,\n  hi = %s", dep(y - unlist(tr$error_y$arrayminus %||% tr$error_y$array)), dep(y + unlist(tr$error_y$array))) else ""
+      data_lines <- c(data_lines, sprintf("%s <- data.frame(\n  x = %s,\n  y = %s%s)", v, xs, dep(y), extra))
+      dat <- v
+    }
+    dash <- switch(tr$line$dash %||% "solid", dot = "dotted", dash = "dashed", dashdot = "dotdash", longdash = "longdash", "solid")
+    lw <- (tr$line$width %||% 2) / 2.2; ps <- (tr$marker$size %||% 6) / 3
+    fill <- tr$fill %||% "none"
+    if (ty == "bar") { geoms <- c(geoms, sprintf("  geom_col(data = %s, aes(x = x, y = y, fill = %s)%s)", dat, dep(nm),
+                                               if (!is.null(tr$marker$opacity)) sprintf(", alpha = %s", tr$marker$opacity) else ""))
+                       fills[nm] <- fc %||% "grey60"
+    } else if (fill %in% c("toself", "tonexty", "tonextx")) {
+      geoms <- c(geoms, sprintf("  geom_polygon(data = %s, aes(x = x, y = y, fill = %s), colour = NA)", dat, dep(nm))); fills[nm] <- fc %||% "grey80"
+    } else if (fill %in% c("tozeroy")) {
+      geoms <- c(geoms, sprintf("  geom_area(data = %s, aes(x = x, y = y, fill = %s), alpha = 0.5)", dat, dep(nm))); fills[nm] <- lc %||% "grey60"
+    } else {
+      if (grepl("lines", md)) { geoms <- c(geoms, sprintf("  %s(data = %s, aes(x = x, y = y, colour = %s), linewidth = %s%s)",
+                                                         if (identical(tr$line$shape, "hv")) "geom_step" else "geom_line", dat, dep(nm), signif(lw, 2),
+                                                         if (dash != "solid") sprintf(", linetype = \"%s\"", dash) else ""))
+                                cols[nm] <- lc %||% "grey30" }
+      if (grepl("markers", md)) { geoms <- c(geoms, sprintf("  geom_point(data = %s, aes(x = x, y = y, colour = %s), size = %s)", dat, dep(nm), signif(ps, 2)))
+                                  cols[nm] <- hexcol(tr$marker$color) %||% lc %||% "grey30" }
+      if (nzchar(extra <- if (!is.null(tr$error_y$array)) "e" else ""))
+        geoms <- c(geoms, sprintf("  geom_errorbar(data = %s, aes(x = x, ymin = lo, ymax = hi, colour = %s), width = 0.15)", dat, dep(nm)))
+    }
+  }
+  lay <- f$layout %||% list()
+  shapes <- vapply(lay$shapes %||% list(), function(sh) {
+    if (!identical(sh$type, "rect") || !identical(sh$yref, "paper")) return("")
+    xv <- function(z) if (is.character(z) && grepl("^\\d{4}-\\d{2}-\\d{2}", z)) sprintf("as.Date(\"%s\")", substr(z, 1, 10)) else dep(z)
+    sprintf("  annotate(\"rect\", xmin = %s, xmax = %s, ymin = -Inf, ymax = Inf, fill = %s)", xv(sh$x0), xv(sh$x1), dep(hexcol(sh$fillcolor) %||% "#7878781F")) }, "")
+  ttl <- function(a) { t <- a$title; t <- if (is.list(t)) t$text %||% "" else t %||% ""
+    gsub("<[^>]+>", "", gsub("<br ?/?>", "\n", t)) }
+  xa <- lay$xaxis %||% list(); ya <- lay$yaxis %||% list()
+  leg <- if (isFALSE(lay$showlegend)) "none" else if (identical(lay$legend$orientation, "v")) "right" else if (isTRUE((lay$legend$y %||% -1) > 1)) "top" else "bottom"
+  fs <- lay$font$size %||% 12
+  scales <- c(if (length(cols)) sprintf("  scale_colour_manual(NULL, values = %s)", dep(as.list(cols))) else NULL,
+              if (length(fills)) sprintf("  scale_fill_manual(NULL, values = %s)", dep(as.list(fills))) else NULL,
+              if (identical(ya$type, "log")) "  scale_y_log10()" else NULL,
+              if (length(xa$categoryarray)) sprintf("  scale_x_discrete(limits = %s)", dep(unlist(xa$categoryarray)))
+              else if (length(xa$tickvals) && length(xa$ticktext) == length(xa$tickvals) && is.numeric(unlist(xa$tickvals)))
+                sprintf("  scale_x_continuous(breaks = %s, labels = %s)", dep(unlist(xa$tickvals)), dep(unlist(xa$ticktext))) else NULL)
+  scales <- sub("= list\\(", "= c(", scales)
+  com <- function(x) if (nzchar(x %||% "")) paste0("# ", strwrap(x, 100), collapse = "\n") else NULL
+  panels <- length(grep("^xaxis[0-9]+$", names(lay))) > 0
+  parts <- c(shapes[nzchar(shapes)], geoms, scales,
+             sprintf("  labs(x = %s, y = %s)", dep(ttl(xa)), dep(ttl(ya))),
+             sprintf("  theme_minimal(base_size = %s)", fs),
+             sprintf("  theme(legend.position = \"%s\"%s)", leg, if (isFALSE(ya$showgrid)) ", panel.grid = element_blank()" else ""))
+  paste(c(paste0("# ", title), com(caption), com(if (nzchar(srcs %||% "")) paste("Data:", srcs)),
+          sprintf("# Written by the Sea Data Explorer, %s. Needs ggplot2: install.packages(\"ggplot2\").", format(Sys.Date(), "%Y-%m-%d")),
+          if (panels) "# The chart had several panels; they are drawn into one here (add facet_wrap() to split them).",
+          "library(ggplot2)", "",
+          if (any_ts) c("# The first day of each month of a monthly series", "months_of <- function(x) seq(as.Date(sprintf(\"%d-%02d-01\", start(x)[1], start(x)[2])), by = \"month\", length.out = length(x))", ""),
+          if (length(data_lines)) c("# ---- Data", data_lines, ""),
+          "# ---- Plot", "g <- ggplot() +", paste0(parts, c(rep(" +", length(parts) - 1), "")),
+          "g   # ggsave(\"figure.png\", g, width = 8, height = 4.5, dpi = 300) saves it"), collapse = "\n")
+}
+# "Plot as": the same values drawn another way. Line charts (Time series, The average year) can be redrawn as lines,
+# lines and points, points, bars, areas or steps; the box plots of Places compared as boxes, bars of the mean, or the
+# median as a point with the middle 50% as an error bar. Bands (filled ranges) are left as they are.
+PLOT_AS_LINES <- c("Lines" = "lines", "Lines and points" = "lines_markers", "Points" = "markers", "Bars" = "bars",
+                   "Area" = "area", "Steps" = "step")
+PLOT_AS_BOX <- c("Box plots" = "box", "Bars: mean" = "mean_bars", "Points: median ± middle 50%" = "median_points")
+retype <- function(b, kind) {
+  if (is.null(kind) || kind %in% c("lines", "box")) return(b)
+  b$x$data <- lapply(b$x$data, function(tr) {
+    ty <- tr$type %||% "scatter"
+    if (ty == "box") {
+      if (kind == "mean_bars") return(Filter(Negate(is.null), list(type = "bar", x = tr$x, y = tr$mean, name = tr$name, legendgroup = tr$legendgroup,
+                                           showlegend = tr$showlegend, marker = list(color = tr$marker$color), xaxis = tr$xaxis, yaxis = tr$yaxis,
+                                           hovertemplate = "mean %{y:.3g}<extra>%{x}</extra>")))
+      if (kind == "median_points") return(Filter(Negate(is.null), list(type = "scatter", mode = "markers", x = tr$x, y = tr$median, name = tr$name,
+                                               legendgroup = tr$legendgroup, showlegend = tr$showlegend, xaxis = tr$xaxis, yaxis = tr$yaxis,
+                                               marker = list(color = tr$marker$color, size = 11),
+                                               error_y = list(type = "data", symmetric = FALSE, array = unlist(tr$q3) - unlist(tr$median),
+                                                              arrayminus = unlist(tr$median) - unlist(tr$q1), color = tr$marker$color, thickness = 2, width = 6),
+                                               hovertemplate = "median %{y:.3g}<extra>%{x}</extra>")))
+      return(tr)
+    }
+    if (ty != "scatter" || !grepl("lines", tr$mode %||% "") || !is.null(tr$fill) && !identical(tr$fill, "none")) return(tr)
+    switch(kind,
+      lines_markers = { tr$mode <- "lines+markers"; tr$marker <- modifyList(tr$marker %||% list(), list(color = tr$line$color, size = 5)) },
+      markers = { tr$mode <- "markers"; tr$marker <- modifyList(tr$marker %||% list(), list(color = tr$line$color, size = 6)); tr["line"] <- list(NULL) },
+      bars = { tr <- list(type = "bar", x = tr$x, y = tr$y, name = tr$name, legendgroup = tr$legendgroup, showlegend = tr$showlegend,
+                          marker = list(color = tr$line$color, opacity = if (identical(tr$line$dash, "dot")) 0.45 else 0.9),
+                          xaxis = tr$xaxis, yaxis = tr$yaxis, hovertemplate = tr$hovertemplate) },
+      area = { tr$fill <- "tozeroy"; tr$fillcolor <- NULL },
+      step = { tr$line$shape <- "hv" })
+    Filter(Negate(is.null), tr)
+  })
+  b
+}
+# "Chart style": font size, line width, point size, gridlines and legend position for every Analyze data chart.
+CHART_LEGEND <- c("Legend below" = "bottom", "Legend right" = "right", "Legend above" = "top", "No legend" = "none")
+restyle <- function(b, st) {
+  fs <- st$font %||% 12; lw <- (st$lw %||% 2) / 2; ms <- st$ms %||% 1
+  b$x$layout$font <- modifyList(b$x$layout$font %||% list(), list(size = fs))
+  for (k in grep("^[xy]axis[0-9]*$", names(b$x$layout), value = TRUE)) b$x$layout[[k]]$showgrid <- !isFALSE(st$grid)
+  b$x$layout$showlegend <- !identical(st$legend, "none")
+  b$x$layout$legend <- switch(st$legend %||% "bottom", right = list(orientation = "v", x = 1.02, y = 1),
+                              top = list(orientation = "h", y = 1.12), list(orientation = "h", y = -0.18))
+  b$x$data <- lapply(b$x$data, function(tr) {
+    ty <- tr$type %||% "scatter"
+    if (ty == "scatter" && grepl("lines", tr$mode %||% "lines")) tr$line$width <- (tr$line$width %||% 2) * lw
+    if (!is.null(tr$marker$size) && is.numeric(tr$marker$size)) tr$marker$size <- tr$marker$size * ms
+    else if (ty == "scatter" && grepl("markers", tr$mode %||% "")) tr$marker$size <- 6 * ms
+    tr })
+  b
+}
 # Recolour a plotly chart: every non-grey colour found in its traces (marker, line, fill), in order of first use, is
 # replaced by the next colour of the scheme, keeping any transparency.
 recolor <- function(p, pal) {
@@ -500,21 +732,20 @@ month_boxes <- checkboxGroupInput("months", NULL, choices = setNames(1:12, subst
 
 sidebar <- bslib::sidebar(
   id = "sb", width = 340,
-  do.call(bslib::accordion, c(list(
+  do.call(bslib::accordion, c(list(id = "sb_acc",
     open = c("Map layer", "Time window"), multiple = TRUE),
     Filter(Negate(is.null), list(
     uiOutput("sb_empty"),
     bslib::accordion_panel("Map layer",
       selectInput("layer", NULL, choices = NULL),
       uiOutput("layer_source"),
-      radioButtons("block", "Square size", BLOCK_SIZES, selected = 1, inline = TRUE),
+      selectInput("block", "Square size", BLOCK_SIZES, selected = 1),
       if (HAS_DMR) checkboxInput("show_sightings", "Show Maine DMR sightings as dots", FALSE),
       selectizeInput("map_pal", "Map colors", MAP_PALETTES, selected = "viridis",
         options = list(render = I(sprintf("{option: function(d, esc) { return '<div class=\"pal-opt\"><span class=\"pal-sw\" style=\"background:' + (%s[d.value] || '') + '\"></span>' + esc(d.label) + '</div>'; },
                                            item: function(d, esc) { return '<div class=\"pal-opt\"><span class=\"pal-sw\" style=\"background:' + (%s[d.value] || '') + '\"></span>' + esc(d.label) + '</div>'; }}",
                                            PAL_JS, PAL_JS))))),
     bslib::accordion_panel("Time window",
-      uiOutput("when_summary"),
       div(class = "when-label", "Years", span(class = "when-tip", "click a bar for one year, shift-click for a span")),
       uiOutput("year_strip"),
       sliderInput("years", NULL, min = min(YEARS), max = max(YEARS), value = YEARS_START, step = 1, sep = "", width = "100%"),
@@ -523,6 +754,27 @@ sidebar <- bslib::sidebar(
       div(class = "when-label mt-2", "Months"),
       uiOutput("season_chips"),
       month_boxes),
+    # Areas are marked on the Explore map: pick an area, then drag a box (app/www/explorer.js); named places and
+    # hotspots mark areas in one click. The marked areas are the places Analyze data compares.
+    bslib::accordion_panel("Areas",
+      div(class = "where-panel",
+          div(class = "panel-label", "Area"), uiOutput("area_chips"),
+          div(class = "panel-label", "Tool"), uiOutput("area_tools"),
+          div(class = "panel-label", "Name (optional)"),
+          div(class = "name-row", uiOutput("name_label", inline = TRUE),
+              textInput("area_name", NULL, placeholder = "e.g. Inshore", width = "100%")),
+          tags$details(class = "panel-more", tags$summary("📍 Named places"), uiOutput("place_row")),
+          tags$details(class = "panel-more hs-box", tags$summary("🔥 Find hotspots"),
+            p(class = "small text-muted mb-1", "Marks the squares with the highest values of a layer, in period 1, as areas: one square per area."),
+            selectInput("hs_layer", NULL, choices = NULL, width = "100%"),
+            div(class = "d-flex gap-2",
+                selectInput("hs_n", "How many", 1:4, selected = 2, width = "50%"),
+                selectInput("hs_k", "Square size", BLOCK_SIZES, selected = BLOCK_SIZES[min(2, length(BLOCK_SIZES))], width = "50%")),
+            actionButton("hs_go", "Mark hotspots (replaces current areas)", class = "btn-sm btn-primary w-100"),
+            uiOutput("hs_msg")),
+          div(class = "d-flex flex-wrap gap-2 mt-2",
+              actionButton("clear_region", "Clear this area", class = "btn-sm btn-outline-secondary"),
+              actionButton("clear_all", "Clear all", class = "btn-sm btn-outline-secondary")))),
     if (HAS_DMR) bslib::accordion_panel("Marine mammal options (Maine DMR)",
       selectInput("species", "Species", species_choices(), selected = "grp:Large whales", multiple = TRUE),
       checkboxGroupInput("platform", "Platform", c("Vessel" = "vessel", "Aerial" = "aerial"), selected = c("vessel", "aerial"), inline = TRUE),
@@ -542,17 +794,23 @@ sidebar <- bslib::sidebar(
 # ---- Explore tab ----------------------------------------------------------------------------------------------
 # A button under a chart that adds a picture of it to the report (www/explorer.js takes the picture).
 report_btn <- function(plot, label = "＋ Add chart to report")
-  tags$button(type = "button", class = "btn btn-sm btn-outline-primary add-report", `data-plot` = plot, label)
+  span(class = "d-inline-flex gap-2",
+       tags$button(type = "button", class = "btn btn-sm btn-outline-primary add-report", `data-plot` = plot, label),
+       tags$button(type = "button", class = "btn btn-sm btn-outline-secondary show-code", `data-plot` = plot,
+                   title = "The R code that redraws this chart as it is drawn now", "</> Plotting code"))
 
 explore <- div(
   uiOutput("no_data"),
   bslib::card(full_screen = TRUE, class = "map-card",
-    bslib::card_header(class = "d-flex justify-content-between align-items-center flex-wrap gap-2",
-                       div(textOutput("emap_title"), uiOutput("emap_stat")), uiOutput("map_source")),
-    div(class = "map-tip", span(class = "tip-key", "Hover"), "a square for its value", span(class = "tip-sep", "·"),
-        span(class = "tip-key", "Click"), "a square to see its history below", span(class = "tip-sep", "·"),
-        span(class = "tip-key", "Drag"), "to move the map", span(class = "tip-sep", "·"),
-        "To compare areas or periods, open ", actionLink("go_compare", "Analyze data →")),
+    # One title row (what the map shows, and the view menu), one quiet line (whole-map value, source, what a click does).
+    bslib::card_header(class = "emap-head",
+      div(class = "d-flex justify-content-between align-items-center gap-3",
+          div(class = "emap-title", textOutput("emap_title", inline = TRUE)),
+          div(class = "map-mode", selectInput("mode", NULL, MAP_VIEWS, width = "260px"))),
+      div(class = "emap-sub", uiOutput("emap_stat", inline = TRUE), uiOutput("map_source", inline = TRUE),
+          span(class = "emap-hint", "Click a square for its history · mark areas under ", actionLink("open_areas", "Areas"), " in the sidebar · ",
+               "to compare places and periods, open ", actionLink("go_compare", "Analyze data →")))),
+    uiOutput("area_hint"),
     leaflet::leafletOutput("map", height = 580)),
   do.call(bslib::navset_card_tab, c(list(id = "etabs", full_screen = TRUE), Filter(Negate(is.null), list(
     bslib::nav_panel("Clicked square over time",
@@ -564,13 +822,13 @@ explore <- div(
         tags$a(href = DATAMATCH$matching, target = "_blank", "Matching"), "."),
       div(class = "d-flex flex-wrap gap-3 align-items-end small",
           selectInput("pin_var", "Chart", setNames(names(ENV_SHORT), vapply(env$vars[names(ENV_SHORT)], function(v) paste0(v$label, " (", v$units, ")"), "")), width = "300px"),
-          checkboxInput("pin_context", "Show the range in the same square over all years, same calendar month", TRUE),
+          checkboxInput("pin_context", "Also draw each square's normal (its average for each calendar month, all years)", TRUE),
           actionButton("pin_clear", "Clear pinned sightings", class = "btn-sm btn-outline-secondary mb-3")),
       uiOutput("pin_diff"),
-      plotly::plotlyOutput("pin_plot", height = 300), report_btn("pin_plot"),
+      plotly::plotlyOutput("pin_plot", height = 380), report_btn("pin_plot"),
       DT::DTOutput("pin_tbl"), uiOutput("src_pin")),
     if (HAS_DMR) bslib::nav_panel("Sightings",
-      p(class = "small text-muted", "Maine DMR sightings in the time window, for the species and platforms selected, inside the areas marked in Analyze data → Places (or everywhere if none is marked)."),
+      p(class = "small text-muted", "Maine DMR sightings in the time window, for the species and platforms selected, inside the areas marked on the map (Areas, in the sidebar; everywhere if none is marked)."),
       DT::DTOutput("sightings_tbl"), uiOutput("src_sight"))))))
 )
 
@@ -594,6 +852,12 @@ compare <- div(class = "cmp-page",
           sliderInput("p1_years", NULL, min = min(YEARS), max = max(YEARS), value = YEARS_START, step = 1, sep = "", width = "100%")),
       div(div(class = "panel-label", "Months"),
           checkboxGroupInput("p1_months", NULL, choices = setNames(1:12, month.abb), selected = 1:12, inline = TRUE))),
+    # Period 2: only when the map shows a change or the Space and time tab is open.
+    conditionalPanel("input.mode == 'change' || input.atype == 'Space and time'",
+      div(class = "d-flex align-items-center gap-3 setup-p2", span(class = "panel-label m-0 text-nowrap", "Period 2 years"),
+          div(class = "flex-grow-1", style = "max-width: 520px", sliderInput("years_b", NULL, min = min(YEARS), max = max(YEARS),
+              value = c(min(YEARS), min(max(YEARS), min(YEARS) + 4)), step = 1, sep = "", width = "100%")),
+          span(class = "small text-muted", "same months as above"))),
     uiOutput("cmp_layer_opts")),
   bslib::navset_pill(id = "atype",
     # ---- 1. Time series: one place (or several) through time ------------------------------------------------------
@@ -602,44 +866,25 @@ compare <- div(class = "cmp-page",
         bslib::card_header(tags$b("Over time"), span(class = "text-muted small ms-2", "each place picked above, every month or season of every year")),
           div(class = "d-flex flex-wrap gap-4 small",
               radioButtons("ts_step", NULL, c("Month by month" = "month", "Season by season" = "season"), inline = TRUE),
+              div(class = "plot-as", selectInput("as_ts_plot", NULL, setNames(PLOT_AS_LINES, paste("Plot as:", names(PLOT_AS_LINES))), width = "190px")),
               checkboxInput("ts_anom", "As anomaly (difference from that month's average)", FALSE),
               checkboxInput("ts_whole", "Also draw the whole map", FALSE)),
         plotly::plotlyOutput("ts_plot", height = 380), uiOutput("src_ts"), report_btn("ts_plot")),
       bslib::card(class = "an-card", full_screen = TRUE,
-        bslib::card_header(tags$b("The average year"), span(class = "text-muted small ms-2", "each calendar month over the years of period 1, ± 1 SD between years")),
+        bslib::card_header(class = "d-flex align-items-center flex-wrap gap-2",
+          tags$b("The average year"), span(class = "text-muted small", "each calendar month over the years of period 1, ± 1 SD between years"),
+          div(class = "plot-as ms-auto", selectInput("as_season_plot", NULL, setNames(PLOT_AS_LINES, paste("Plot as:", names(PLOT_AS_LINES))), width = "190px"))),
         plotly::plotlyOutput("season_plot", height = 340), uiOutput("src_season"), report_btn("season_plot"))),
     # ---- 2. Spatial: places and squares within period 1 ----------------------------------------------------------
     bslib::nav_panel("Spatial",
-      bslib::card(full_screen = TRUE, class = "map-card where-card",
-      bslib::card_header(class = "d-flex justify-content-between align-items-center flex-wrap gap-2",
-                         span(tags$b("Places"), span(class = "text-muted small ms-2", "draw areas, pick named places, or find hotspots")),
-                         div(class = "d-flex align-items-center gap-2 map-mode", uiOutput("cmap_source"),
-                             selectInput("mode", NULL, c("Map: values" = "mean", "Map: difference from normal (anomaly)" = "anom"), width = "270px"))),
-      div(class = "where-grid",
-        div(class = "where-panel",
-          div(class = "panel-label", "Area"), uiOutput("area_chips"),
-          div(class = "panel-label", "Tool"), uiOutput("area_tools"),
-          div(class = "panel-label", "Name (optional)"),
-          div(class = "name-row", uiOutput("name_label", inline = TRUE),
-              textInput("area_name", NULL, placeholder = "e.g. Inshore", width = "100%")),
-          tags$details(class = "panel-more", tags$summary("📍 Named places"), uiOutput("place_row")),
-          tags$details(class = "panel-more hs-box", tags$summary("🔥 Find hotspots"),
-            p(class = "small text-muted mb-1", "Marks the squares with the highest values of a layer, in period 1, as areas: one square per area."),
-            selectInput("hs_layer", NULL, choices = NULL, width = "100%"),
-            div(class = "d-flex gap-2",
-                selectInput("hs_n", "How many", 1:4, selected = 2, width = "50%"),
-                selectInput("hs_k", "Square size", BLOCK_SIZES, selected = BLOCK_SIZES[min(2, length(BLOCK_SIZES))], width = "50%")),
-            actionButton("hs_go", "Mark hotspots (replaces current areas)", class = "btn-sm btn-primary w-100"),
-            uiOutput("hs_msg")),
-          div(class = "d-flex flex-wrap gap-2 mt-2",
-              actionButton("clear_region", "Clear this area", class = "btn-sm btn-outline-secondary"),
-              actionButton("clear_all", "Clear all", class = "btn-sm btn-outline-secondary"))),
-        div(class = "where-map", uiOutput("area_hint"), leaflet::leafletOutput("cmap", height = 520)))),
+      div(class = "small text-muted mb-2 sp-note", "Places are the areas marked on the ", actionLink("go_areas", "Explore map (Areas, in its sidebar)"),
+          " and the named places; pick which to compare in ", tags$b("Places"), " above. The map's views (trend, variability, and others) are on Explore too."),
       bslib::navset_card_pill(id = "sp_tabs", full_screen = TRUE,
         bslib::nav_panel("Places compared",
           p(class = "small text-muted mb-2", "Each place picked above, for each variable: the box spans the middle 50% of its values, the whiskers the range chosen here, ",
             "the line is the median and the diamond the mean. Each value is one square (at the square size set in Explore) in one month of period 1."),
-          div(class = "small", selectInput("ml_q", "Whiskers", width = "260px", selected = "0.1",
+          div(class = "small d-flex flex-wrap gap-3", selectInput("as_ml_plot", "Plot as", PLOT_AS_BOX, width = "250px"),
+              selectInput("ml_q", "Whiskers", width = "260px", selected = "0.1",
                               c("Middle 80% (10th–90th percentile)" = "0.1", "Middle 90% (5th–95th)" = "0.05",
                                 "Middle 50% (25th–75th)" = "0.25", "Full range (lowest–highest)" = "0"))),
           uiOutput("ml_note"),
@@ -653,7 +898,7 @@ compare <- div(class = "cmp-page",
               numericInput("rel_bins", "Bins", 8, min = 3, max = 20, width = "90px")),
           uiOutput("rel_note"),
           plotly::plotlyOutput("rel_plot", height = 380), uiOutput("src_rel"), report_btn("rel_plot")),
-        bslib::nav_panel("Area profiles",
+        bslib::nav_panel("Area statistics",
           p(class = "small text-muted", "Every layer averaged over each marked area for the time window (period 1). The Source column says where each row comes from; the Data tab lists the sources in full."),
           DT::DTOutput("profile")),
         )),
@@ -663,8 +908,6 @@ compare <- div(class = "cmp-page",
         div(class = "d-flex flex-wrap gap-4 align-items-end small",
             selectizeInput("cmp_per", "Periods", choices = NULL, multiple = TRUE, width = "320px",
                            options = list(plugins = list("remove_button"), placeholder = "periods")),
-            div(style = "width: 300px", sliderInput("years_b", "Period 2 years", min = min(YEARS), max = max(YEARS),
-                value = c(min(YEARS), min(max(YEARS), min(YEARS) + 4)), step = 1, sep = "", width = "100%")),
             radioButtons("cmp_split", "Break down by", c("Season" = "season", "Month" = "month", "Whole period" = "none"), inline = TRUE)),
         radioButtons("cmp_chart", NULL, c("Values" = "bars", "Dots" = "dots", "Difference from the reference" = "diff",
                      "Spread across squares" = "spread", "Through the year" = "year_mon", "Year by year" = "years"), inline = TRUE),
@@ -674,7 +917,16 @@ compare <- div(class = "cmp-page",
     # which variable the charts draw (when several are picked) and the colours of every chart on the page (recolor())
     bslib::nav_spacer(),
     bslib::nav_item(uiOutput("cmp_chart_var_ui", inline = TRUE)),
-    bslib::nav_item(div(class = "chart-pal", selectInput("chart_pal", NULL, CHART_PALS, width = "230px")))))
+    bslib::nav_item(div(class = "chart-pal", selectInput("chart_pal", NULL, CHART_PALS, width = "230px"))),
+    bslib::nav_item(bslib::popover(
+      tags$button(type = "button", class = "btn btn-sm btn-outline-primary chart-style-btn", "Aa  Chart style"),
+      title = "Chart style (every chart on this page)",
+      sliderInput("chart_font", "Font size", min = 9, max = 22, value = 12, step = 1, width = "100%"),
+      sliderInput("chart_lw", "Line width", min = 0.5, max = 6, value = 2, step = 0.5, width = "100%"),
+      sliderInput("chart_ms", "Point size (× normal)", min = 0.5, max = 3, value = 1, step = 0.25, width = "100%"),
+      checkboxInput("chart_grid", "Gridlines", TRUE),
+      selectInput("chart_legend", NULL, CHART_LEGEND, width = "100%"),
+      placement = "bottom"))))
 
 # ---- Report tab -----------------------------------------------------------------------------------------------
 # Charts and results added with the "＋ Add to report" buttons. The report holds pictures of charts and results in
@@ -688,10 +940,12 @@ report_tab <- div(class = "container-lg py-3", style = "max-width: 1000px",
       textInput("rep_title", "Title", sprintf("%s: comparison report", REGION_NAME), width = "100%"),
       textInput("rep_author", "Prepared by", "", width = "100%")),
     textAreaInput("rep_intro", "Introduction (optional)", rows = 2, width = "100%"),
+    checkboxInput("rep_code", "Include each figure's plotting code (R: ggplot2 and plotly) in the HTML and Word files", TRUE),
     div(class = "d-flex flex-wrap gap-2",
         downloadButton("rep_dl", "Download report (HTML)", class = "btn-primary"),
         downloadButton("rep_docx", "Download report (Word)", class = "btn-primary"),
         actionButton("rep_print", "Print or save as PDF", class = "btn-outline-primary"),
+        downloadButton("rep_code_dl", "Plotting code (R)", class = "btn-outline-primary"),
         actionButton("rep_clear", "Remove everything", class = "btn-outline-secondary ms-auto")),
     tags$details(class = "mt-3 rep-save", tags$summary("Save to a cloud folder or server"),
       div(class = "d-flex flex-wrap gap-2 align-items-end mt-2",
@@ -708,16 +962,6 @@ report_tab <- div(class = "container-lg py-3", style = "max-width: 1000px",
   uiOutput("rep_items"))
 
 data_tab <- div(class = "container-lg py-3",
-  bslib::card(bslib::card_header("Where each layer comes from"),
-    p(class = "small text-muted", "Every source behind the map's layers: those built into this app and those you added below. The colored badge for each source appears next to the layer picker, on the map, and under each chart."),
-    uiOutput("sources_tbl")),
-  bslib::card(bslib::card_header("Layers"), DT::DTOutput("layers_tbl", height = "auto", fill = FALSE)),   # grows with the layer list
-  bslib::card(bslib::card_header(class = "d-flex justify-content-between align-items-center", "Sources you added",
-                                  actionButton("conn_check", "Check for new data now", class = "btn-sm btn-outline-primary")),
-    p(class = "small text-muted", "Sources added with the form below or a connector file: their status, and Remove. The app checks each one every 30 seconds and rebuilds it ",
-      "when its data change: a file is saved again, a new file lands in a watched folder, or a web address serves a new version. ",
-      "Connectors are YAML files in ", tags$code("connectors/"), "; add one with the form below or by writing the file (README, Section 7)."),
-    uiOutput("conn_tbl")),
   bslib::card(class = "add-source", bslib::card_header("Add a data source"),
     bslib::layout_columns(col_widths = c(7, 5),
       div(
@@ -847,6 +1091,22 @@ data_tab <- div(class = "container-lg py-3",
           div(class = "cs-preview", tableOutput("cs_preview")),
           tags$label(class = "form-label small fw-semibold", "Connector file"),
           div(class = "cs-yaml", verbatimTextOutput("cs_yaml"))))),
+  bslib::card(class = "regions-card", bslib::card_header("Regions and places"),
+    p(class = "small text-muted", "Polygons from a file (lobster management zones, closures, lease areas, survey strata): each becomes a named place made of ",
+      "the map squares whose centers fall inside it. Places can then be put in an area (Explore, ", tags$b("Areas"), ") and compared in Analyze data. ",
+      "Shapefiles (.shp with .shx, .dbf and .prj, or all of them in one .zip), GeoJSON, KML, KMZ, GeoPackage, or a CSV of coordinates."),
+    div(class = "mb-2", actionButton("pl_add_data", "＋ Upload regions (shapefile, GeoJSON, KML or CSV)", class = "btn-primary")),
+    uiOutput("place_sets_tbl")),
+  bslib::card(bslib::card_header("Where each layer comes from"),
+    p(class = "small text-muted", "Every source behind the map's layers: those built into this app and those you added below. The colored badge for each source appears next to the layer picker, on the map, and under each chart."),
+    uiOutput("sources_tbl")),
+  bslib::card(bslib::card_header("Layers"), DT::DTOutput("layers_tbl", height = "auto", fill = FALSE)),   # grows with the layer list
+  bslib::card(bslib::card_header(class = "d-flex justify-content-between align-items-center", "Sources you added",
+                                  actionButton("conn_check", "Check for new data now", class = "btn-sm btn-outline-primary")),
+    p(class = "small text-muted", "Sources added with the form above or a connector file: their status, and Remove. The app checks each one every 30 seconds and rebuilds it ",
+      "when its data change: a file is saved again, a new file lands in a watched folder, or a web address serves a new version. ",
+      "Connectors are YAML files in ", tags$code("connectors/"), "; add one with the form above or by writing the file (README, Section 7)."),
+    uiOutput("conn_tbl")),
   if (HAS_DMR || HAS_ECO) bslib::layout_columns(col_widths = c(6, 6),
     if (HAS_DMR) bslib::card(bslib::card_header("Maine DMR species"), DT::DTOutput("species_tbl")),
     if (HAS_ECO) bslib::card(bslib::card_header("EcoMon zooplankton taxa (tows on the map, 2003–2023)"), DT::DTOutput("taxa_tbl"))))
@@ -886,18 +1146,23 @@ help_tab <- div(class = "container-lg py-3", style = "max-width: 900px",
               tags$em("Places"), " (the whole map, marked areas and named places), and the ", tags$em("Years"), " and ", tags$em("Months"),
               ", which are Explore's time window: changing them on either tab changes both. The first variable is Explore's map layer. ",
               "For a survey or plankton layer, the species or taxa are those set in Explore's sidebar, as the line under the bar says. ",
-              "With several variables, ", tags$em("Charts show"), " picks the one drawn; the colour menu beside it sets the colours of every chart."),
+              "With several variables, ", tags$em("Charts show"), " picks the one drawn; the colour menu beside it sets the colours of every chart, and ",
+              tags$em("Aa Chart style"), " their font size, line width, point size, gridlines and legend. ", tags$em("Plot as"),
+              " redraws a chart another way: lines, lines and points, points, bars, area or steps over time; box plots, bars of the mean, or medians with the middle 50% in Places compared."),
       tags$li(tags$b("Time series:"), " each place month by month or season by season across every year, to follow a site through time; ",
               tags$em("As anomaly"), " subtracts each month's average to show warm and cold years. ", tags$em("The average year"),
               " below shows each calendar month over the years in the window, with the spread between years (± 1 SD)."),
-      tags$li(tags$b("Spatial:"), " the map for marking areas, and places compared within the time window. Pick an area (A, B, C, D) beside the map ",
+      tags$li(tags$b("Areas"), " (Explore sidebar). Areas are marked on the Explore map. Pick an area (A, B, C, D) ",
               "and drag a box: the squares it covers join that area; a click adds or removes one square. ", tags$em("Erase"), " removes squares, ",
-              tags$em("Move map"), " pans, ", tags$em("Reset"), " clears every area (with Undo). ", tags$em("📍 Named places"),
+              tags$em("Move map"), " pans (and a click then shows a square's history), ", tags$em("Reset"), " clears every area (with Undo). ", tags$em("📍 Named places"),
               " marks known places in one click, and ", tags$em("＋ Add places from a file"), " there adds your own (shapefile, GeoJSON, KML or CSV). ",
-              tags$em("🔥 Find hotspots"), " marks the squares with the highest values of a layer as areas. The map shows values or the anomaly. ",
-              "Below it, ", tags$em("Places compared"), " shows each place's range of values for each variable (box: middle 50%; whiskers: ",
+              tags$em("🔥 Find hotspots"), " marks the squares with the highest values of a layer as areas."),
+      tags$li(tags$b("Map views"), " (the menu above the Explore map). For each square: ",
+              "the average; the difference from normal (all years); the change from period 2; the trend per decade (least-squares slope of the yearly values, 3 or more years); ",
+              "the year-to-year variability (SD of the yearly values); the seasonal range (highest minus lowest monthly average); or the coverage (months with data)."),
+      tags$li(tags$b("Spatial"), " (Analyze data): places compared within the time window. ", tags$em("Places compared"), " shows each place's range of values for each variable (box: middle 50%; whiskers: ",
               "middle 80%, 90%, 50% or the full range), ", tags$em("Relationship"), " plots one layer against another, and ",
-              tags$em("Area profiles"), " lists every layer for each area."),
+              tags$em("Area statistics"), " lists every layer for each area."),
       tags$li(tags$b("Space and time:"), " places compared across periods (the time window, a second span of years, or all years), ",
               "broken down by season or month. The chart shows values, dots, differences from the reference (the first place picked), ",
               "the spread across squares, the months through the year, or year by year. ", tags$em("＋ Add result with statistics to report"),
@@ -906,7 +1171,9 @@ help_tab <- div(class = "container-lg py-3", style = "max-width: 900px",
       tags$li(tags$b("Report:"), " ", tags$em("＋ Add chart to report"), " under any chart and ", tags$em("＋ Add result to report"),
               " in Space and time collect items in the Report tab, each with a caption written from the chart's settings. ",
               "Add notes, reorder, then download the report as HTML or a Word document, or print it to PDF. The report holds pictures and ",
-              "results in words, not data tables; items that use Maine DMR data are marked private."),
+              "results in words, not data tables; items that use Maine DMR data are marked private. Each chart also carries the R code that redraws it ",
+              "(ggplot2 and plotly, values included). ", tags$em("</> Plotting code"), " beside any chart's add button shows it without adding the chart, to copy or download. In the report it is shown under the chart, included in the HTML and Word files unless unticked, and downloaded as one script with ",
+              tags$em("Plotting code (R)"), "."),
       if (HAS_PINS) tags$li(tags$b("Sightings:"), " tick ", tags$em("Show Maine DMR sightings as dots"), " and click dots to pin them; ",
               tags$em("Compare sightings"), ", under the Explore map, shows the temperature and other conditions at each ",
               "pinned sighting, and pinned sightings can be picked as places in Space and time."))),
@@ -1255,7 +1522,7 @@ server <- function(input, output, session) {
     if (!same_int(input$months, input$p1_months)) updateCheckboxGroupInput(session, "p1_months", selected = as.character(input$months %||% character())))
   observeEvent(input$p1_months, ignoreNULL = FALSE,
     if (!same_int(input$months, input$p1_months)) updateCheckboxGroupInput(session, "months", selected = as.character(input$p1_months %||% character())))
-  # The question's first variable is the one the Places map shows and Explore's map layer.
+  # The first variable picked in Analyze data is Explore's map layer.
   cmp_ids <- reactive(intersect(input$cmp_layer, names(all_layers())))
   observeEvent(input$cmp_layer, {
     id <- cmp_ids()[1]
@@ -1274,6 +1541,8 @@ server <- function(input, output, session) {
     div(class = "small text-muted cmp-opts", txt, " · ", actionLink("cmp_opts_go", "change in Explore"))
   })
   observeEvent(input$cmp_opts_go, bslib::nav_select("nav", "Explore"))
+  observeEvent(input$open_areas, bslib::accordion_panel_open("sb_acc", "Areas"))
+  observeEvent(input$go_areas, { bslib::nav_select("nav", "Explore"); bslib::accordion_panel_open("sb_acc", "Areas") })
 
   # ---- Values per square ----------------------------------------------------------------------------------------
   blk <- reactive(BLOCKS[[as.character(input$block)]])
@@ -1289,22 +1558,46 @@ server <- function(input, output, session) {
     if (L$stat == "sum") v[!is.na(v) & v == 0] <- NA
     v
   })
+  # Values of each square in groups of months (one column per group): yearly values, or one per calendar month.
+  square_groups <- function(C, L, idx, id, g) sapply(split(idx, g), function(ii) square_vals(C, L, ii, id))
   map_vals <- reactive({
-    if (input$mode == "mean") return(ex_vals())
-    L <- layer(); C <- layer_cube(); id <- input$layer; a <- square_vals(C, L, idx_a(), id)
-    v <- if (input$mode == "anom") a - square_vals(C, L, idx_clim(), id) else a - square_vals(C, L, idx_b(), id)
-    if (isTRUE(L$static)) v[] <- NA
+    mode <- input$mode %||% "mean"
+    if (mode == "mean") return(ex_vals())
+    L <- layer(); C <- layer_cube(); id <- input$layer; idx <- idx_a(); a <- square_vals(C, L, idx, id)
+    v <- switch(mode,
+      anom = a - square_vals(C, L, idx_clim(), id),
+      change = a - square_vals(C, L, idx_b(), id),
+      trend = {   # least-squares slope of the yearly values against the year, per decade; needs 3 years with data
+        Y <- square_groups(C, L, idx, id, M_YEAR[idx]); if (!is.matrix(Y)) return(rep(NA_real_, length(a)))
+        x <- as.numeric(colnames(Y)); w <- is.finite(Y); n <- rowSums(w); Y0 <- ifelse(w, Y, 0); X <- w * rep(x, each = nrow(Y))
+        xm <- rowSums(X) / n; ym <- rowSums(Y0) / n
+        sxy <- rowSums(w * (X - xm) * (Y0 - ym)); sxx <- rowSums(w * (X - xm)^2)
+        ifelse(n >= 3 & sxx > 0, 10 * sxy / sxx, NA_real_) },
+      sd = { Y <- square_groups(C, L, idx, id, M_YEAR[idx]); if (!is.matrix(Y)) return(rep(NA_real_, length(a)))
+        apply(Y, 1, function(y) { y <- y[is.finite(y)]; if (length(y) >= 2) sd(y) else NA_real_ }) },
+      seas = { Y <- square_groups(C, L, idx, id, M_MON[idx]); if (!is.matrix(Y)) return(rep(NA_real_, length(a)))
+        apply(Y, 1, function(y) { y <- y[is.finite(y)]; if (length(y) >= 2) diff(range(y)) else NA_real_ }) },
+      cover = { Y <- square_groups(C, L, idx, id, idx); if (!is.matrix(Y)) Y <- matrix(Y, ncol = 1)
+        n <- rowSums(is.finite(Y) & (L$stat != "sum" | Y > 0)); ifelse(n > 0, n, NA_real_) })
+    if (isTRUE(L$static) && mode != "cover") v[] <- NA
     v
   })
+  # Units of the map's values for each view.
+  map_units <- reactive({ u <- layer()$units
+    switch(input$mode %||% "mean", mean = u, anom = , change = paste("Δ", u), trend = paste(u, "per decade"), sd = , seas = u, cover = "months") })
   win_text <- reactive(sprintf("%s, %s", year_label(input$years), month_label(mon_sel())))
   map_title <- reactive({
     L <- layer()
-    switch(input$mode, mean = sprintf("%s (%s): %s", L$label, L$units, win_text()),
+    switch(input$mode %||% "mean", mean = sprintf("%s (%s): %s", L$label, L$units, win_text()),
            anom = sprintf("%s anomaly (%s): %s minus all years", L$label, L$units, win_text()),
            change = sprintf("%s change (%s): %s minus %s, %s", L$label, L$units, year_label(input$years),
-                            year_label(input$years_b), month_label(mon_sel())))
+                            year_label(input$years_b), month_label(mon_sel())),
+           trend = sprintf("%s trend (%s per decade): slope of the yearly values, %s; squares with 3 or more years", L$label, L$units, win_text()),
+           sd = sprintf("%s year-to-year variability (SD, %s): %s; squares with 2 or more years", L$label, L$units, win_text()),
+           seas = sprintf("%s seasonal range (%s): highest minus lowest monthly average, %s", L$label, L$units, win_text()),
+           cover = sprintf("%s coverage: months with data, %s", L$label, win_text()))
   })
-  output$emap_title <- renderText({ L <- layer(); sprintf("%s (%s): %s", L$label, L$units, win_text()) })
+  output$emap_title <- renderText(map_title())
   # The whole-map figure is sum(numerator) / sum(denominator) over every ocean square and month of the window, so
   # what it means depends on the layer's statistic; the label says which.
   whole_map_label <- function(L, id) {
@@ -1317,22 +1610,22 @@ server <- function(input, output, session) {
       else if (startsWith(id, "eco:")) "Whole map, mean over all plankton tows in the window"
       else "Whole map, mean over all records in the window")
   }
-  output$emap_stat <- renderUI(span(class = "small text-muted", paste0(whole_map_label(layer(), input$layer), ": "),
+  output$emap_stat <- renderUI(if (identical(input$mode %||% "mean", "mean")) span(class = "emap-stat", title = whole_map_label(layer(), input$layer), "Whole map: ",
                                     tags$b(fmt(region_value(which(OCEAN), idx_a()), layer()$units))))
   output$layer_source <- renderUI({
     L <- layer(); S <- src_info(L$src %||% "user")
-    div(class = "layer-src", src_badge(L$src %||% "user"), br(),
-        span(class = "text-muted", sprintf("%s. %s. %s, %s.", S$provider, L$source, S$res, S$dates)),
-        if (!is.null(S$guide)) div(class = "small", S$guide),
+    # The badge and the resolution and dates on one line; the provider and guide fold away under "About".
+    div(class = "layer-src", src_badge(L$src %||% "user"), span(class = "text-muted ms-1", sprintf("%s, %s", S$res, S$dates)),
+        tags$details(class = "layer-about", tags$summary("About this source"),
+          span(class = "text-muted", sprintf("%s. %s.", S$provider, L$source)), if (!is.null(S$guide)) div(class = "small", S$guide)),
         if (identical(L$src, "dmr") || isTRUE(S$private)) div(class = "text-danger small", S$use))
   })
   map_src <- function(title = NULL) renderUI({
     L <- layer()
-    span(if (!is.null(title)) span(class = "small text-muted me-2", title()), span(class = "small text-muted me-1", "Data:"),
+    span(if (!is.null(title)) span(class = "small text-muted me-2", title()),
          src_badge(L$src %||% "user"), if (isTRUE(input$show_sightings)) span(" ", src_badge("dmr", "Dots: Maine DMR sightings")))
   })
   output$map_source <- map_src()
-  output$cmap_source <- map_src(map_title)
   output$src_ts <- renderUI(src_line(list(layer())))
   output$src_season <- renderUI(src_line(list(layer())))
   output$src_sq <- renderUI(src_line(list(layer())))
@@ -1345,24 +1638,23 @@ server <- function(input, output, session) {
   observeEvent(input$go_compare, bslib::nav_select("nav", "Analyze data"))
 
   # ---- Maps -----------------------------------------------------------------------------------------------------
-  # Two maps of the same layer: "map" (Explore) and "cmap" (Compare). A map is drawn once its tab is first shown.
+  # One map (Explore), where the layer is drawn and areas are marked. It is drawn once its tab is first shown.
   # The scroll wheel scrolls the page, not the map, until the map is clicked (app/www/explorer.js, end).
   base_map <- function() leaflet::leaflet(options = leaflet::leafletOptions(preferCanvas = TRUE, scrollWheelZoom = FALSE)) |>
     leaflet::addProviderTiles("Esri.WorldGrayCanvas") |>
     leaflet::fitBounds(G$xmin, G$ymin, G$xmax, G$ymax) |>
     leaflet::addScaleBar("bottomleft", options = leaflet::scaleBarOptions(imperial = FALSE))
   output$map <- leaflet::renderLeaflet(base_map())
-  output$cmap <- leaflet::renderLeaflet(base_map())
-  ready <- reactiveValues(map = FALSE, cmap = FALSE)
+  ready <- reactiveValues(map = FALSE)
   observeEvent(input$map_zoom, ready$map <- TRUE, once = TRUE)
-  observeEvent(input$cmap_zoom, ready$cmap <- TRUE, once = TRUE)
-  ready_maps <- function() c("map", "cmap")[c(isTRUE(ready$map), isTRUE(ready$cmap))]
+  ready_maps <- function() if (isTRUE(ready$map)) "map" else character()
 
-  draw_squares <- function(map_id, v, div_mode) {
+  draw_squares <- function(map_id, v, div_mode, units = NULL) {
     L <- layer(); b <- blk()$blocks
     m <- leaflet::leafletProxy(map_id) |> leaflet::clearGroup("squares") |> leaflet::removeControl("legend") |>
       leaflet::removeControl("nodata")
-    tv <- if (L$log && !div_mode) logv(L, v) else v
+    uu <- units %||% (if (div_mode) paste("Δ", L$units) else L$units); raw <- is.null(units) || identical(units, L$units)
+    tv <- if (L$log && !div_mode && raw) logv(L, v) else v
     ok <- is.finite(tv)
     if (!any(ok)) {
       msg <- if (isTRUE(L$static) && div_mode) sprintf("%s does not change with time.", L$label) else "No data for this layer in this window."
@@ -1371,7 +1663,8 @@ server <- function(input, output, session) {
     } else if (div_mode) {
       a <- stats::quantile(abs(tv[ok]), 0.98, names = FALSE); a <- if (a > 0) a else 1; lim <- c(-a, a)
     } else {
-      lim <- if (L$stat == "mean" && !startsWith(L$id, "src:")) stats::quantile(tv[ok], c(0.02, 0.98), names = FALSE)
+      lim <- if (!raw) c(0, stats::quantile(tv[ok], 0.98, names = FALSE))
+             else if (L$stat == "mean" && !startsWith(L$id, "src:")) stats::quantile(tv[ok], c(0.02, 0.98), names = FALSE)
              else c(0, stats::quantile(tv[ok], 0.98, names = FALSE))
       if (diff(lim) <= 0) lim <- lim + c(-1, 1) * max(abs(lim[1]) * 0.05, 1e-3)
     }
@@ -1379,27 +1672,29 @@ server <- function(input, output, session) {
     cols <- if (div_mode) pal_cols(if (grey) "greys_div" else "RdBu") else pal_cols(pal)
     pal <- leaflet::colorNumeric(cols, domain = lim, na.color = "transparent")
     fill <- ifelse(ok, pal(pmin(pmax(tv, lim[1]), lim[2])), "#ffffff")
-    lab <- sprintf("%s: %s", ll_text((b$lat1 + b$lat2) / 2, (b$lng1 + b$lng2) / 2), fmt(v, if (div_mode) paste("Δ", L$units) else L$units))
+    lab <- sprintf("%s: %s", ll_text((b$lat1 + b$lat2) / 2, (b$lng1 + b$lng2) / 2), fmt(v, uu))
     m <- m |> leaflet::addRectangles(b$lng1, b$lat1, b$lng2, b$lat2, layerId = paste0("k_", b$id), group = "squares",
                                      fillColor = fill, fillOpacity = ifelse(ok, 0.85, 0.05), stroke = TRUE,
                                      color = "#ffffff", weight = 0.3, opacity = 0.6, label = lab)
     if (any(ok)) {
       rp <- leaflet::colorNumeric(rev(cols), domain = lim)
-      tf <- if (L$log && !div_mode) function(x) signif(10^sort(x, decreasing = TRUE), 2) else function(x) signif(sort(x, decreasing = TRUE), 3)
+      tf <- if (L$log && !div_mode && raw) function(x) signif(10^sort(x, decreasing = TRUE), 2) else function(x) signif(sort(x, decreasing = TRUE), 3)
       m <- m |> leaflet::addLegend("bottomright", pal = rp, values = lim, layerId = "legend",
-                                   title = if (div_mode) paste0("Δ ", L$units) else L$units,
+                                   title = uu,
                                    labFormat = leaflet::labelFormat(transform = tf))
     }
     m
   }
-  observe({ req(ready$map); m <- draw_squares("map", ex_vals(), FALSE); isolate(draw_sel(m)) })
-  observe({ req(ready$cmap); m <- draw_squares("cmap", map_vals(), input$mode != "mean"); isolate(redraw_regions(m)) })
+  # The one map (Explore): the layer in the chosen view, the marked areas, and the clicked square.
+  observe({ req(ready$map); md <- input$mode %||% "mean"
+    m <- draw_squares("map", map_vals(), md %in% MAP_DIVERGING, if (md == "mean") NULL else map_units())
+    isolate({ m <- redraw_regions(m); draw_sel(m) }) })
 
   # ---- Explore: a clicked square's history ----------------------------------------------------------------------
   sq_sel <- reactiveVal(NULL)   # list(b = block id, k = square size) of the clicked square
   observeEvent(input$map_shape_click, {
     id <- input$map_shape_click$id
-    if (is.null(id) || !startsWith(id, "k_")) return()
+    if (is.null(id) || !startsWith(id, "k_") || area_tool() != "off") return()   # while marking areas a click marks squares
     sq_sel(list(b = as.numeric(sub("k_", "", id)), k = blk()$k))
     bslib::nav_select("etabs", "Clicked square over time")
   })
@@ -1444,11 +1739,11 @@ server <- function(input, output, session) {
   # squares as input$area_box; a click without a drag sends one square.
   regions <- reactiveValues(A = integer(), B = integer(), C = integer(), D = integer())
   region_list <- reactive({ r <- reactiveValuesToList(regions)[names(REGION_COL)]; r[lengths(r) > 0] })
-  area_k <- reactiveVal("A"); area_tool <- reactiveVal("draw")
+  area_k <- reactiveVal("A"); area_tool <- reactiveVal("off")   # Move map: clicks show a square's history
   area_names <- reactiveValues(A = "", B = "", C = "", D = "")
   aname <- function(k) { n <- area_names[[k]]; if (nzchar(n)) sprintf("%s (%s)", n, k) else paste("Area", k) }
 
-  redraw_regions <- function(m = leaflet::leafletProxy("cmap")) {
+  redraw_regions <- function(m = leaflet::leafletProxy("map")) {
     m <- m |> leaflet::clearGroup("regions")
     r <- reactiveValuesToList(regions)
     for (k in names(REGION_COL)) {
@@ -1465,7 +1760,7 @@ server <- function(input, output, session) {
     }
     m
   }
-  observe({ req(ready$cmap); reactiveValuesToList(regions); reactiveValuesToList(area_names); redraw_regions() })
+  observe({ req(ready$map); reactiveValuesToList(regions); reactiveValuesToList(area_names); redraw_regions() })
 
   take <- function(k, cells) for (o in setdiff(names(REGION_COL), k)) if (any(regions[[o]] %in% cells)) regions[[o]] <- setdiff(regions[[o]], cells)
   observeEvent(input$area_box, {
@@ -1533,7 +1828,7 @@ server <- function(input, output, session) {
     undo_state(list(regions = r, names = reactiveValuesToList(area_names)[names(REGION_COL)],
                     places = reactiveValuesToList(area_places)[names(REGION_COL)], k = area_k()))
     for (k in names(REGION_COL)) { regions[[k]] <- integer(); area_names[[k]] <- ""; area_places[[k]] <- character() }
-    area_k("A"); area_tool("draw")
+    area_k("A"); area_tool("off")
     updateTextInput(session, "area_name", value = "")
     showNotification(id = "area_reset_note", duration = 8, span(note,
       actionLink("area_undo", "Undo", style = "font-weight:600")))
@@ -1582,6 +1877,14 @@ server <- function(input, output, session) {
       if (length(place_sets())) checkboxInput("pl_outlines", "Show outlines of uploaded places on the map", isolate(input$pl_outlines) %||% TRUE),
       div(class = "mt-2", actionLink("pl_add", "＋ Add places from a file (shapefile, GeoJSON, KML or CSV of coordinates)", class = "small fw-semibold")))
   })
+  output$place_sets_tbl <- renderUI({
+    z <- place_sets()
+    if (!length(z)) return(div(class = "small text-muted", "No regions uploaded yet."))
+    tags$table(class = "table table-sm small mb-0", tags$thead(tags$tr(tags$th("Set"), tags$th("Places"), tags$th("From file"), tags$th(""))),
+      tags$tbody(lapply(z, function(x) tags$tr(tags$td(tags$b(x$name)),
+        tags$td(paste(vapply(x$places, `[[`, "", "label"), collapse = ", ")), tags$td(x$file),
+        tags$td(tags$button(type = "button", class = "btn btn-link btn-sm p-0 text-danger", onclick = send("pl_rm", sprintf("'%s'", x$id)), "Remove"))))))
+  })
   place_chip <- function(key, nm, k, ap) {
     b <- if (startsWith(key, "u.")) UPL$places[[key]]$bbox else PLACES[[key]]
     ol <- if (startsWith(key, "u.")) jsonlite::toJSON(lapply(UPL$places[[key]]$outline, function(r) r[, c(2, 1), drop = FALSE]), digits = 5)
@@ -1600,7 +1903,7 @@ server <- function(input, output, session) {
   # kept. "Add these places" saves the set in app/data/places/ for every session; Remove deletes that saved copy (the
   # uploaded file is not kept). Areas that hold a removed place keep their squares.
   pl_x <- reactiveVal(NULL); pl_warn <- reactiveVal(character())
-  observeEvent(input$pl_add, { pl_x(NULL); pl_warn(character())
+  observeEvent(list(input$pl_add, input$pl_add_data), ignoreInit = TRUE, { req(isTRUE((input$pl_add %||% 0) + (input$pl_add_data %||% 0) > 0)); pl_x(NULL); pl_warn(character())
     showModal(modalDialog(title = "Add places from a file", size = "l", easyClose = TRUE,
       p(class = "small text-muted", "Lobster management zones, closures, lease areas or any other polygons. Each one becomes a named place made of ",
         "the map squares whose centers fall inside it, ready to add to an area in one click and to compare like any other place."),
@@ -1667,8 +1970,8 @@ server <- function(input, output, session) {
     remove_place_set(id, data_dir); upl_load(); place_sets(UPL$sets); removeModal()
     showNotification("Removed.", duration = 4) })
   # Outlines of uploaded places on the Areas map, with their names, so zone boundaries show while areas are marked.
-  observe({ req(ready$cmap); s <- place_sets()
-    m <- leaflet::leafletProxy("cmap") |> leaflet::clearGroup("places_up")
+  observe({ req(ready$map); s <- place_sets()
+    m <- leaflet::leafletProxy("map") |> leaflet::clearGroup("places_up")
     if (!isTRUE(input$pl_outlines %||% TRUE)) return()
     for (z in s) for (p in z$places) {
       col <- place_col(p$key)
@@ -1681,7 +1984,8 @@ server <- function(input, output, session) {
           style = list("font-size" = "11px", "font-weight" = "600", color = col, "text-shadow" = "0 0 3px #fff, 0 0 3px #fff")))
     }
   })
-  output$area_hint <- renderUI({
+  output$area_hint <- renderUI({   # only while marking: with Move map the map tip above says what to do
+    if (area_tool() == "off") return(NULL)
     k <- area_k(); col <- REGION_COL[[k]]; r <- reactiveValuesToList(regions)
     chip <- span(class = "hint-chip", style = sprintf("background:%s;color:%s", col, ink_on(col)), aname(k))
     nxt <- setdiff(names(REGION_COL)[lengths(r[names(REGION_COL)]) == 0], k)
@@ -1769,7 +2073,6 @@ server <- function(input, output, session) {
                          title = "Sightings", opacity = 0.9)
   }
   observe({ req(ready$map); draw_sightings("map") })
-  observe({ req(ready$cmap); draw_sightings("cmap") })
 
   # ---- Compare sightings ----------------------------------------------------------------------------------------
   pinned <- reactiveVal(integer())   # sighting ids, in the order clicked
@@ -1781,7 +2084,6 @@ server <- function(input, output, session) {
     showNotification(sprintf("Sighting %d pinned: see Compare sightings under the Explore map.", length(p) + 1), duration = 3)
   }
   observeEvent(input$map_marker_click, pin(input$map_marker_click$id))
-  observeEvent(input$cmap_marker_click, pin(input$cmap_marker_click$id))
   observeEvent(input$pin_clear, pinned(integer()))
   pin_data <- reactive({
     p <- pinned(); if (!length(p)) return(NULL)
@@ -1799,31 +2101,46 @@ server <- function(input, output, session) {
           style = list("font-weight" = "bold", "font-size" = "13px", color = PIN_COL, "text-shadow" = "0 0 3px #fff, 0 0 3px #fff")))
   }
   observe({ req(ready$map); draw_pins("map") })
-  observe({ req(ready$cmap); draw_pins("cmap") })
   output$pin_diff <- renderUI({
     d <- pin_data(); if (is.null(d) || nrow(d) < 2) return(p(class = "small", if (is.null(d)) "No sightings pinned yet." else "Pin a second sighting to compare."))
     v <- input$pin_var; u <- env$vars[[v]]$units; a <- d[[v]][1]; b <- d[[v]][2]
     div(class = "alert alert-info py-2 small", HTML(sprintf("<b>%s</b>: sighting 1 (%s, %s) %s; sighting 2 (%s, %s) %s; <b>2 minus 1 = %s</b>.",
       env$vars[[v]]$label, d$name[1], format(d$date[1], "%d %b %Y"), fmt(a, u), d$name[2], format(d$date[2], "%d %b %Y"), fmt(b, u), fmt(b - a, u))))
   })
+  # A time series at each pinned sighting: the variable month by month in the sighting's square, from a year before the
+  # first sighting to six months after the last, with the sighting marked on its date. The dotted line in the same
+  # colour is the square's normal (its mean for each calendar month over every year), so a warm or cold month shows
+  # as the gap between the two. A layer with one value per square (depth) is drawn as bars instead.
   output$pin_plot <- plotly::renderPlotly({
     d <- pin_data(); req(d); v <- input$pin_var; V <- env$vars[[v]]
-    lab <- sprintf("%d. %s<br>%s", d$pin, d$name, format(d$date, "%d %b %Y"))
-    p <- plotly::plot_ly()
-    if (isTRUE(input$pin_context) && ncol(V$values) > 1) {   # same square, same calendar month, every year 2003-2025
-      ctx <- rbindlist(lapply(seq_len(nrow(d)), function(i) {
-        x <- V$values[d$cell[i], M_MON == M_MON[d$month[i]]]; x <- x[!is.na(x)]
-        if (!length(x)) return(NULL); data.table(lab = lab[i], lo = min(x), hi = max(x), mid = mean(x))
-      }))
-      if (nrow(ctx)) p <- p |> plotly::add_markers(data = ctx, x = ~lab, y = ~mid, name = "Same square and month, 2003–2025: mean and range",
-        marker = list(color = "#999999", symbol = "line-ew-open", size = 18),
-        error_y = list(type = "data", symmetric = FALSE, array = ~hi - mid, arrayminus = ~mid - lo, color = "#bbbbbb", thickness = 6, width = 0),
-        hovertemplate = "Mean %{y:.3g}<extra>other years</extra>")
-    }
-    p |> plotly::add_markers(x = lab, y = d[[v]], name = "At the sighting", marker = list(color = PIN_COL, size = 11),
+    cols <- rep_len(unname(grDevices::palette.colors(9, "Okabe-Ito"))[c(6, 7, 4, 8, 3, 2, 5)], nrow(d))
+    nm <- sprintf("%d. %s, %s", d$pin, d$name, format(d$date, "%d %b %Y"))
+    ylab <- paste0(V$label, " (", V$units, ")")
+    if (ncol(V$values) == 1)
+      return(plotly::plot_ly(x = factor(nm, levels = nm), y = d[[v]], type = "bar", marker = list(color = cols),
                              hovertemplate = paste0("%{y:.3g} ", V$units, "<extra></extra>")) |>
-      plotly::layout(xaxis = list(title = "", categoryorder = "array", categoryarray = lab), yaxis = list(title = paste0(V$label, " (", V$units, ")")),
-                     legend = list(orientation = "h", y = -0.3), margin = list(t = 10))
+               plotly::layout(xaxis = list(title = ""), yaxis = list(title = ylab), margin = list(t = 10)))
+    last <- max(which(colSums(!is.na(V$values)) > 0))   # the field's last month with data
+    lo <- max(1, min(d$month) - 12); hi <- max(min(last, max(d$month) + 6), lo); mi <- lo:hi
+    p <- plotly::plot_ly()
+    for (k in seq_len(nrow(d))) {
+      x <- V$values[d$cell[k], ]
+      p <- p |> plotly::add_lines(x = MONTHS[mi], y = x[mi], name = nm[k], legendgroup = nm[k], line = list(color = cols[k], width = 2),
+                                  hovertemplate = paste0("%{x|%b %Y}: %{y:.3g} ", V$units, "<extra>", d$pin[k], "</extra>"))
+      if (isTRUE(input$pin_context)) {
+        norm <- tapply(x, M_MON, mean, na.rm = TRUE)[as.character(M_MON[mi])]
+        p <- p |> plotly::add_lines(x = MONTHS[mi], y = as.numeric(norm), name = paste0(d$pin[k], ": normal"), legendgroup = nm[k], showlegend = FALSE,
+                                    line = list(color = cols[k], width = 1.3, dash = "dot"),
+                                    hovertemplate = paste0("normal for %{x|%b}: %{y:.3g} ", V$units, "<extra>", d$pin[k], "</extra>"))
+      }
+      p <- p |> plotly::add_markers(x = MONTHS[d$month[k]], y = d[[v]][k], name = nm[k], legendgroup = nm[k], showlegend = FALSE,
+                                    marker = list(color = cols[k], size = 13, line = list(color = "#fff", width = 2)),
+                                    text = as.character(d$pin[k]), hovertemplate = paste0(nm[k], ": %{y:.3g} ", V$units, "<extra>sighting</extra>"))
+    }
+    p |> plotly::add_annotations(x = MONTHS[d$month], y = d[[v]], text = as.character(d$pin), showarrow = FALSE, yshift = 16,
+                                 font = list(size = 12, color = "#1d1b2e")) |>
+      plotly::layout(xaxis = list(title = ""), yaxis = list(title = ylab), hovermode = "closest",
+                     legend = list(orientation = "h", y = -0.15), margin = list(t = 10))
   })
   output$pin_tbl <- DT::renderDT({
     d <- pin_data(); req(d)
@@ -2137,8 +2454,12 @@ server <- function(input, output, session) {
   # the squares of each place, the calendar months of each period, and year by year. A broken-down answer puts the
   # seasons or months along the x axis.
   # The charts in Analyze data, drawn in the colour scheme picked at the right of its tab row.
-  render_chart <- function(expr) { e <- substitute(expr); env <- parent.frame()
-    plotly::renderPlotly(recolor(eval(e, env), input$chart_pal)) }
+  render_chart <- function(expr, id) { e <- substitute(expr); env <- parent.frame()
+    plotly::renderPlotly({
+      b <- recolor(eval(e, env), input$chart_pal); if (is.null(b)) return(b)
+      b <- retype(if (inherits(b, "plotly") && is.null(b$x$data)) plotly::plotly_build(b) else b, input[[paste0("as_", id)]])
+      restyle(b, list(font = input$chart_font, lw = input$chart_lw, ms = input$chart_ms, grid = input$chart_grid, legend = input$chart_legend))
+    }) }
   output$cmp_plot <- render_chart({
     r <- cmp_result(); rows <- r$rows; mp <- length(input$cmp_per) > 1; u <- r$units; L <- r$layer; kind <- input$cmp_chart %||% "bars"
     split <- any(nzchar(vapply(rows, `[[`, "", "part")))
@@ -2199,7 +2520,7 @@ server <- function(input, output, session) {
       lay$xaxis <- list(title = "", dtick = 1, tickformat = "d")
     }
     do.call(plotly::layout, c(list(p), lay, list(legend = list(orientation = "h", y = -0.15), margin = list(t = 20))))
-  })
+  }, "cmp_plot")
   cmp_srcs <- reactive(srcs_of(chart_id(), if (any(startsWith(input$cmp_sel %||% "", "S:"))) "dmr"))
 
   # ---- Layers & areas: several layers, several areas, with ranges ------------------------------------------------
@@ -2314,7 +2635,7 @@ server <- function(input, output, session) {
     plotly::subplot(panels, nrows = length(panels), shareX = TRUE, titleY = TRUE, margin = 0.04) |>
       plotly::layout(legend = list(orientation = "h", y = 1.02, yanchor = "bottom", x = 0), margin = list(t = 30, l = 70),
                      boxmode = "group")
-  })
+  }, "ml_plot")
   output$ml_tbl <- renderUI({
     st <- ml_stats(); req(nrow(st) > 0); AL <- all_layers()
     rows <- lapply(seq_len(nrow(st)), function(r) { x <- st[r]; u <- AL[[x$id]]$units
@@ -2363,7 +2684,10 @@ server <- function(input, output, session) {
         list(title = sprintf("%s by area", paste(vapply(AL[ids], `[[`, "", "label"), collapse = ", ")),
              caption = sprintf("%s in %s. %s. Values are square-months at %s; %s.", paste(vapply(AL[ids], function(l) sprintf("%s (%s)", l$label, l$units), ""), collapse = "; "),
                                area_names_txt(ml_groups()), per, names(BLOCK_SIZES)[BLOCK_SIZES == blk()$k] %||% "",
-                               switch("dist", dist = sprintf("boxes span the 25th–75th percentile, whiskers the %s, the line is the median and the diamond the pooled mean", ml_range_label()),
+                               switch("dist", dist = switch(input$as_ml_plot %||% "box",
+                                        mean_bars = "bars are the pooled mean",
+                                        median_points = "points are the median, error bars the 25th–75th percentile",
+                                        sprintf("boxes span the 25th–75th percentile, whiskers the %s, the line is the median and the diamond the pooled mean", ml_range_label())),
                                       time = sprintf("lines are the median across squares, bands the %s, %s", ml_range_label(), if (identical(input$ml_step, "season")) "season by season" else "by month"),
                                       season = sprintf("lines are the median for each calendar month across squares and years, bands the %s", ml_range_label()))),
              srcs = srcs_of(ids)) },
@@ -2373,8 +2697,8 @@ server <- function(input, output, session) {
              srcs = srcs_of(input$layer)) },
       pin_plot = { V <- env$vars[[input$pin_var]]
         list(title = sprintf("%s at pinned sightings", V$label),
-             caption = sprintf("%s (%s) in the 1/12° square and month of each pinned Maine DMR sighting%s.", V$label, V$units,
-                               if (isTRUE(input$pin_context)) ", with the mean and range in the same square and calendar month over 2003–2025" else ""),
+             caption = sprintf("%s (%s), month by month in the %s square of each pinned Maine DMR sighting, from a year before the first sighting to six months after the last; each sighting is marked on its date%s.", V$label, V$units, CELL_TEXT,
+                               if (isTRUE(input$pin_context)) sprintf("; dotted: the square's normal, its mean for each calendar month over %s", year_label(range(YEARS))) else ""),
              srcs = c(ENV_SRC[[input$pin_var]], "dmr")) },
       NULL)
   }
@@ -2391,7 +2715,12 @@ server <- function(input, output, session) {
     }
     ctx <- tryCatch(chart_context(e$plot), error = function(err) NULL)
     if (is.null(ctx)) { showNotification("Draw the chart first, then add it.", type = "warning"); return() }
-    add_item(c(ctx, list(kind = "chart", img = e$img)))
+    code <- if (is.character(e$fig) && nchar(e$fig) < 2e7)
+      tryCatch(plot_code(e$fig, ctx$title, ctx$caption, paste(vapply(ctx$srcs, function(k) src_info(k)$short, ""), collapse = "; ")),
+               error = function(err) NULL)
+    code_gg <- if (!is.null(code)) tryCatch(plot_code_gg(e$fig, ctx$title, ctx$caption, paste(vapply(ctx$srcs, function(k) src_info(k)$short, ""), collapse = "; ")),
+                                            error = function(err) NULL)
+    add_item(c(ctx, list(kind = "chart", img = e$img, code = code, code_gg = code_gg)))
   })
   observeEvent(input$cmp_report, {   # one report item per variable in the question
     for (id in names(cmp_results())) { r <- cmp_results()[[id]]; sr <- sure_res(r)
@@ -2429,6 +2758,8 @@ server <- function(input, output, session) {
           span(span(class = "rep-no", i), x$title),
           div(class = "d-flex gap-1", btn("up", "↑", "Move up"), btn("down", "↓", "Move down"), btn("del", "✕", "Remove"))),
         if (identical(x$kind, "chart")) tags$img(src = x$img, class = "rep-img", alt = x$title),
+        if (!is.null(x$code)) tags$details(class = "rep-code", tags$summary("R code for this figure (plotly)"), tags$pre(x$code)),
+        if (!is.null(x$code_gg)) tags$details(class = "rep-code", tags$summary("R code for this figure (ggplot2)"), tags$pre(x$code_gg)),
         if (length(x$lines)) tags$ul(class = "rep-lines", lapply(x$lines, tags$li)),
         p(class = "small mb-1", x$caption),
         div(class = "small mb-2", span(class = "text-muted me-1", "Data:"), lapply(x$srcs, function(k) span(class = "me-1", src_badge(k))),
@@ -2449,8 +2780,10 @@ server <- function(input, output, session) {
                     if (private) sprintf(" <span class='priv'>Private: contains %s; not for publication or distribution.</span>", esc(private_text(keys))) else "")
     intro <- if (nzchar(trimws(input$rep_intro %||% ""))) sprintf("<p>%s</p>", gsub("\n", "<br>", esc(input$rep_intro))) else ""
     body <- paste(vapply(seq_along(it), function(i) { x <- it[[i]]
-      sprintf("<section><h2>%d. %s</h2>%s%s<p class='cap'>%s</p>%s<p class='src'>Data: %s</p></section>", i, esc(x$title),
+      sprintf("<section><h2>%d. %s</h2>%s%s%s<p class='cap'>%s</p>%s<p class='src'>Data: %s</p></section>", i, esc(x$title),
               if (identical(x$kind, "chart")) sprintf("<img src='%s' alt='%s'>", x$img, esc(x$title)) else "",
+              if (!isFALSE(input$rep_code) && !is.null(x$code)) paste0(sprintf("<details><summary>R code for this figure (plotly)</summary><pre>%s</pre></details>", esc(x$code)),
+                if (!is.null(x$code_gg)) sprintf("<details><summary>R code for this figure (ggplot2)</summary><pre>%s</pre></details>", esc(x$code_gg)) else "") else "",
               if (length(x$lines)) sprintf("<ul>%s</ul>", paste(sprintf("<li>%s</li>", esc(x$lines)), collapse = "")) else "",
               esc(x$caption), if (nzchar(x$note)) sprintf("<p class='note'>%s</p>", gsub("\n", "<br>", esc(x$note))) else "",
               esc(paste(vapply(x$srcs, function(k) src_info(k)$short, ""), collapse = "; ")))
@@ -2464,7 +2797,8 @@ server <- function(input, output, session) {
             h1{color:#440154;margin-bottom:.2rem}h2{font-size:1.1rem;color:#46337E;margin-top:1.8rem}.by{color:#6b6880;margin-top:0}
             .priv{color:#B3261E;font-weight:600}img{max-width:100%;border:1px solid #ececf2;border-radius:6px}
             .cap{font-size:.92rem}.note{background:#f4f4f8;border-left:3px solid #277F8E;padding:.4rem .7rem;font-size:.92rem}
-            .src{font-size:.8rem;color:#6b6880}section{page-break-inside:avoid}footer{margin-top:2rem;border-top:1px solid #ececf2;font-size:.85rem}
+            .src{font-size:.8rem;color:#6b6880}details{margin:.4rem 0;font-size:.85rem}summary{color:#365C8D;cursor:pointer}
+            pre{background:#f4f4f8;padding:.6rem;border-radius:6px;overflow-x:auto;font-size:.75rem;max-height:30rem}section{page-break-inside:avoid}footer{margin-top:2rem;border-top:1px solid #ececf2;font-size:.85rem}
             @media print{body{margin:0}}"
     sprintf("<!DOCTYPE html><html><head><meta charset='utf-8'><title>%s</title><style>%s</style></head><body>%s%s%s%s<footer><h2>Data sources</h2><ul>%s</ul>%s<p class='src'>Made with the Sea Data Explorer.</p></footer></body></html>",
             esc(input$rep_title %||% "Report"), css, head, intro, body, "", src_rows, dm)
@@ -2500,6 +2834,16 @@ server <- function(input, output, session) {
       d <- officer::body_add_fpar(d, officer::fpar(officer::ftext(paste("Data:", paste(vapply(x$srcs, function(k) src_info(k)$short, ""), collapse = "; ")),
                                                                   officer::fp_text(font.size = 9, color = "#6b6880"))))
     }
+    codes <- Filter(function(i) !is.null(it[[i]]$code), seq_along(it))
+    if (!isFALSE(input$rep_code) && length(codes)) {
+      d <- officer::body_add_par(d, "Plotting code", style = "heading 2")
+      d <- officer::body_add_par(d, "Each figure as R scripts that redraw it, with the plotly package and with ggplot2; the values are in the scripts.", style = "Normal")
+      for (i in codes) for (v in c("plotly", "ggplot2")) { cd <- if (v == "plotly") it[[i]]$code else it[[i]]$code_gg
+        if (is.null(cd)) next
+        d <- officer::body_add_par(d, sprintf("Figure %d (%s). %s", i, v, it[[i]]$title), style = "heading 3")
+        for (l in strsplit(cd, "\n")[[1]])
+          d <- officer::body_add_fpar(d, officer::fpar(officer::ftext(l, officer::fp_text(font.family = "Courier New", font.size = 7)))) }
+    }
     d <- officer::body_add_par(d, "Data sources", style = "heading 2")
     for (k in keys) { S <- src_info(k)
       d <- officer::body_add_par(d, sprintf("%s: %s. %s%s. %s, %s. Use: %s.", S$short, S$provider, S$what,
@@ -2508,6 +2852,42 @@ server <- function(input, output, session) {
       d <- officer::body_add_par(d, paste("Ocean layers fetched with the datamatch R package (C. H. Ross):", DATAMATCH$home), style = "Normal")
     print(d, target = file)
   }
+  # "</> Plotting code": the chart's code in a window, without adding it to the report; copy or download it there.
+  code_now <- reactiveVal(""); code_gg_now <- reactiveVal("")
+  observeEvent(input$code_preview, {
+    e <- input$code_preview
+    ctx <- tryCatch(chart_context(e$plot), error = function(err) { message("chart_context(", e$plot, "): ", conditionMessage(err)); NULL })
+    if (is.null(ctx) || !is.character(e$fig) || !nzchar(e$fig)) { showNotification("Draw the chart first.", type = "warning"); return() }
+    code <- tryCatch(plot_code(e$fig, ctx$title, ctx$caption, paste(vapply(ctx$srcs, function(k) src_info(k)$short, ""), collapse = "; ")),
+                     error = function(err) { message("plot_code: ", conditionMessage(err)); NULL })
+    if (is.null(code)) { showNotification("The code for this chart could not be written.", type = "error"); return() }
+    code_gg <- tryCatch(plot_code_gg(e$fig, ctx$title, ctx$caption, paste(vapply(ctx$srcs, function(k) src_info(k)$short, ""), collapse = "; ")),
+                        error = function(err) { message("plot_code_gg: ", conditionMessage(err)); NULL })
+    code_now(code); code_gg_now(code_gg %||% "# This chart could not be written as ggplot2 code.")
+    showModal(modalDialog(title = paste("Plotting code (R):", ctx$title), size = "l", easyClose = TRUE,
+      p(class = "small text-muted", "Redraws the chart as it is drawn now (colours, plot type, style), with ggplot2 or with the plotly package; the plotted values are in the script.",
+        if (isTRUE(is_private(ctx$srcs))) span(class = "text-danger", sprintf(" Private: contains %s; do not distribute.", private_text(ctx$srcs)))),
+      bslib::navset_tab(id = "code_kind",
+        bslib::nav_panel("ggplot2", value = "gg", tags$pre(id = "code-preview-gg", class = "code-preview", code_gg_now()),
+          div(class = "d-flex gap-2", tags$button(type = "button", class = "btn btn-sm btn-outline-primary", onclick = "navigator.clipboard.writeText(document.getElementById('code-preview-gg').textContent); this.textContent = '✓ Copied';", "Copy"),
+              downloadButton("code_gg_dl", "Download ggplot2 code (.R)", class = "btn-sm btn-outline-primary"))),
+        bslib::nav_panel("plotly", value = "plotly", tags$pre(id = "code-preview", class = "code-preview", code),
+          div(class = "d-flex gap-2", tags$button(type = "button", class = "btn btn-sm btn-outline-primary", onclick = "navigator.clipboard.writeText(document.getElementById('code-preview').textContent); this.textContent = '✓ Copied';", "Copy"),
+              downloadButton("code_one_dl", "Download plotly code (.R)", class = "btn-sm btn-outline-primary")))),
+      footer = modalButton("Close")))
+  })
+  output$code_gg_dl <- downloadHandler(filename = function() paste0("figure-ggplot2-", format(Sys.Date(), "%Y%m%d"), ".R"),
+                                       content = function(file) writeLines(code_gg_now(), file, useBytes = TRUE))
+  output$code_one_dl <- downloadHandler(filename = function() paste0("figure-", format(Sys.Date(), "%Y%m%d"), ".R"),
+                                        content = function(file) writeLines(code_now(), file, useBytes = TRUE))
+  for (o in c("code_gg_dl", "code_one_dl")) outputOptions(output, o, suspendWhenHidden = FALSE)   # they live in a window
+  output$rep_code_dl <- downloadHandler(   # every figure's plotting code in one R script
+    filename = function() rep_file(".R"),
+    content = function(file) { it <- report()
+      parts <- unlist(lapply(seq_along(it), function(i) if (!is.null(it[[i]]$code))
+        c(sprintf("# ---- Figure %d, plotly %s", i, strrep("-", 80)), it[[i]]$code, "",
+          if (!is.null(it[[i]]$code_gg)) c(sprintf("# ---- Figure %d, ggplot2 %s", i, strrep("-", 80)), it[[i]]$code_gg, ""))))
+      writeLines(if (length(parts)) parts else "# The report has no charts.", file, useBytes = TRUE) })
   output$rep_docx <- downloadHandler(
     filename = function() rep_file(".docx"),
     content = function(file) report_docx(file))
@@ -2587,7 +2967,7 @@ server <- function(input, output, session) {
     p |> plotly::layout(shapes = list(shade), xaxis = list(title = "", range = rng),
                         yaxis = list(title = paste0(if (isTRUE(input$ts_anom)) "Anomaly, " else "", L$units), zeroline = isTRUE(input$ts_anom)),
                         legend = list(orientation = "h", y = -0.15), margin = list(t = 10))
-  })
+  }, "ts_plot")
 
   # ---- Seasonal cycle -------------------------------------------------------------------------------------------
   output$season_plot <- render_chart({
@@ -2612,7 +2992,7 @@ server <- function(input, output, session) {
     }
     p |> plotly::layout(xaxis = list(title = "", tickvals = 1:12, ticktext = month.abb), yaxis = list(title = L$units),
                         legend = list(orientation = "h", y = -0.15), margin = list(t = 10))
-  })
+  }, "season_plot")
 
   # ---- Relationship ---------------------------------------------------------------------------------------------
   # Unit: one square (of the chosen size) in one month of period 1. With regions drawn, the squares are cut to the
@@ -2683,9 +3063,9 @@ server <- function(input, output, session) {
                           yaxis = list(title = if (Ly$stat == "sum") paste(Ly$units, "per square-month") else ylab),
                           legend = list(orientation = "h", y = -0.25), margin = list(t = 10))
     }
-  })
+  }, "rel_plot")
 
-  # ---- Area profiles --------------------------------------------------------------------------------------------
+  # ---- Area statistics --------------------------------------------------------------------------------------------
   profile <- reactive({
     r <- region_list(); if (length(r)) names(r) <- vapply(names(r), aname, ""); r <- c(list(`Whole map` = which(OCEAN)), r)
     L <- all_layers(); idx <- idx_a(); req(length(L) > 0)
