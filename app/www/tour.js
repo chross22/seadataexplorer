@@ -11,8 +11,10 @@
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const q = (sel) => document.querySelector(sel);
   function showNav(name) { const a = q(`#nav a[data-value="${name}"]`); if (a && !a.classList.contains("active")) bootstrap.Tab.getOrCreateInstance(a).show(); }
-  function showStep() { showNav("Analyze data"); }   // Analyze data is one page: the question, places and periods, charts
-  function showTab(name) { showStep(); const a = q(`#tabs a[data-value="${name}"]`); if (a && !a.classList.contains("active")) bootstrap.Tab.getOrCreateInstance(a).show(); }
+  // Analyze data: a settings bar, then three kinds of analysis (Time series, Spatial, Space and time).
+  function showType(name) { showNav("Analyze data"); const a = q(`#atype a[data-value="${name}"]`); if (a && !a.classList.contains("active")) bootstrap.Tab.getOrCreateInstance(a).show(); }
+  function showStep() { showType("Spatial"); }   // the Places map is on the Spatial tab
+  function showSp(name) { showStep(); const a = q(`#sp_tabs a[data-value="${name}"]`); if (a && !a.classList.contains("active")) bootstrap.Tab.getOrCreateInstance(a).show(); }
   function openPanel(title) {
     const cur = q("#nav a.active"); if (cur && ["Data", "How to use", "Analyze data", "Report"].includes(cur.getAttribute("data-value"))) showNav("Explore");   // the sidebar is on Explore only
     const item = q(`.accordion-item[data-value="${title}"]`); if (!item) return;
@@ -25,7 +27,7 @@
   const season = (s) => send("season_pick", s);
   const quick = (label) => { const b = [...document.querySelectorAll("#year_quick .chip")].find((x) => x.innerText === label); if (b) b.click(); };
   function setCheck(id, on) { const el = q("#" + id); if (el && el.checked !== on) el.click(); }
-  const tabsCard = () => { const t = q("#tabs"); return t ? t.closest(".card") : null; };
+  const cardOf = (sel) => () => { const t = q(sel); return t ? t.closest(".card") : null; };
   const group = (sel) => () => { const el = q(sel); return el ? (el.closest(".form-group, .shiny-input-container") || el) : null; };
 
   // ---- Steps -------------------------------------------------------------------------------------------------------
@@ -73,8 +75,8 @@
       demo: () => setCheck("show_sightings", true) },
     { target: () => q(".where-panel"), before: () => { setCheck("show_sightings", false); showStep(); }, place: "right",
       title: "4. Analyze: mark places",
-      text: "Analyze data is one page: the question and its answer at the top, the places and periods it uses below, then the " +
-            "charts. In <b>Places</b>, pick an area (<b>A B C D</b>) in the " +
+      text: "Analyze data has a settings bar (variables, places, years and months) and three tabs: <b>Time series</b>, <b>Spatial</b> " +
+            "and <b>Space and time</b>. On the <b>Spatial</b> tab's map, pick an area (<b>A B C D</b>) in the " +
             "panel, then <b>drag a box</b> across the map; the squares it covers join that area. Click one square to add or remove it. " +
             "<b>Erase</b> removes squares and <b>Move map</b> lets you pan; the yellow line says what the next drag will do. " +
             "<b>📍 Named places</b> adds known places (several can be combined in one area), and <b>🔥 Find hotspots</b> marks the " +
@@ -82,34 +84,28 @@
             "<b>Show me</b> marks Jordan Basin as A and Wilkinson Basin as B.",
       demo: async () => { pickArea("A"); await wait(400); send("place_pick", "Jordan Basin"); await wait(900);
                           pickArea("B"); await wait(400); send("place_pick", "Wilkinson Basin"); } },
-    { target: () => q(".when-card"), before: () => showStep(), place: "left",
-      title: "5. Analyze: choose periods",
-      text: "<b>Period 1</b> is the same time window as Explore's sidebar: change it here or there and both follow. <b>Period 2</b> is a second span of years with the same months. " +
-            "The map and boxes can show period 1, its <b>anomaly</b> (how it differs from the long-term average), or the " +
-            "<b>change</b> from period 1 to period 2.",
-      demo: () => setSelect("mode", "anom") },
-    { target: () => q(".results-card"), before: () => showStep(), place: "left",
-      title: "6. Values in each area",
-      text: "One line per area: its value, a bar on a shared scale, and the difference from area A. The last line is the " +
-            "comparison asked at the top of the page. An unmarked area's line starts marking it.",
-      demo: () => setSelect("mode", "mean") },
-    { target: () => q(".answer-card"), before: () => { showStep(); window.scrollTo({ top: 0, behavior: "smooth" }); }, place: "bottom",
-      title: "7. Analyze: ask the question",
-      text: "Read the question as a sentence: <i>Compare</i> a layer <i>for</i> places <i>in</i> periods, and everything picked is compared with everything else. " +
-            "The layer picked here is also the one the Places map shows, and Explore's map layer. Mark whale hotspots, then compare their sea temperature. Every place and " +
-            "period is ranked from highest down, season by season by default, in words and in a table, with a check of whether " +
-            "each pair's difference holds year after year. The chart below draws it six ways." },
-    { target: tabsCard, before: () => showTab("Over time"), place: "top",
-      title: "Over time and through the seasons",
-      text: "Below the answer, the chart card: <b>This comparison</b> draws the answer; <b>Over time</b> plots each area month by month or season by season; tick <i>As anomaly</i> to see warm and cold " +
-            "years. <b>Seasonal cycle</b> shows the average year in each area. <b>Relationship</b> plots one layer against " +
-            "another, and <b>Area profiles</b> lists every layer for each area." },
-    { target: tabsCard, before: () => showTab("Layers & areas"), place: "top",
-      title: "Several layers, several areas, and their ranges",
-      text: "<b>Layers &amp; areas</b> puts up to four layers (temperature and salinity, say) for several areas in one figure, " +
-            "one panel per layer. Besides the average it shows the <b>range</b>: how much the layer varies across the squares " +
-            "and months in each area, as the middle 50%, 80% or 90% of values, or lowest to highest." },
-    { target: () => q('.add-report[data-plot="ts_plot"]'), before: () => showTab("Over time"), place: "top",
+    { target: () => q(".cmp-setup-bar"), before: () => { showType("Time series"); }, place: "bottom",
+      title: "5. Analyze: what, where and when",
+      text: "The settings bar serves all three tabs. <b>Variables</b>: up to four layers. <b>Places</b>: the whole map, marked areas " +
+            "and named places. <b>Years</b> and <b>Months</b> are the same time window as Explore's sidebar: change them here or there " +
+            "and both follow. <b>Show me</b> picks Casco Bay.",
+      demo: () => { const z = q("#cmp_sel"); if (z && z.selectize) z.selectize.addItem("P:Casco Bay"); } },
+    { target: cardOf("#ts_plot"), before: () => showType("Time series"), place: "top",
+      title: "6. Time series: a place over time",
+      text: "<b>Time series</b> draws each place month by month or season by season across every year, so a site can be followed " +
+            "through time. Tick <i>As anomaly</i> to see warm and cold years, or <i>Also draw the whole map</i> for reference. " +
+            "Below it, <b>The average year</b> shows each calendar month with the spread between years." },
+    { target: () => q("#sp_tabs") && q("#sp_tabs").closest(".card"), before: () => showSp("Places compared"), place: "top",
+      title: "7. Spatial: places side by side",
+      text: "<b>Spatial</b> compares places within the time window. <b>Places compared</b> shows each place's range of values " +
+            "(box: middle 50%; whiskers: the range chosen), <b>Relationship</b> plots one layer against another, and " +
+            "<b>Area profiles</b> lists every layer for each area." },
+    { target: cardOf("#cmp_plot"), before: () => showType("Space and time"), place: "top",
+      title: "8. Space and time: places across periods and seasons",
+      text: "<b>Space and time</b> compares places across periods (the time window, a second span of years, or all years), broken " +
+            "down by season or month. The chart draws it six ways; <b>＋ Add result with statistics to report</b> adds the means " +
+            "with 95% confidence intervals and quantiles to the report." },
+    { target: () => q('.add-report[data-plot="ts_plot"]'), before: () => showType("Time series"), place: "top",
       title: "Add a chart to the report",
       text: "Every chart has an <b>＋ Add chart to report</b> button under it. A click takes a picture of the chart as it is now " +
             "and adds it to the Report tab with a caption written for you (layer, areas, period, square size). " +
@@ -125,7 +121,7 @@
       text: "Choose species or groups, vessel or aerial surveys, and the least survey effort a square needs before a rate is " +
             "shown. <b>Zooplankton options</b>, just below, picks the plankton taxa." },
     { target: () => q('#nav a[data-value="Data"]'), place: "bottom",
-      title: "7. Plug in your own data",
+      title: "9. Plug in your own data",
       text: "The <b>Data</b> tab lists every source, and <b>Add a data source</b> connects a file, a folder or a web address. " +
             "Sources you added update on their own when their data change." },
     { target: "#tour_start", place: "bottom",
