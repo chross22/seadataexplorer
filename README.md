@@ -1,6 +1,6 @@
 # Sea Data Explorer
 
-*C. H. Ross. 2026-12-07. Private: not for publication or distribution.*
+*C. H. Ross. 2026-12-16. Released under the MIT License (`LICENSE`).*
 
 ## 1. Scope
 
@@ -40,3 +40,4 @@ keep them up to date (Section 7). Example connector files for each kind of data 
 | `scripts/refresh_sources.R` | Rebuilds connected sources outside the app (on a schedule, or after large changes) |
 | `scripts/grid_to_csv.R` | Turns gridded environmental files (NetCDF, GeoTIFF) into a table a connector reads |
 | `docs/` | The setup guide, the example connectors and the figures (`docs/figures/`) |
+| `LICENSE` | MIT License |

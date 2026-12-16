@@ -18,3 +18,4 @@ app/data/*
 .Rhistory
 .Rproj.user/
 .DS_Store
+.claude/

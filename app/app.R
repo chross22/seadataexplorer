@@ -16,8 +16,8 @@
 # For a survey rate the numerator is animals and the denominator is km on watch, so the summary is the
 # effort-weighted rate: animals per 100 km over all the effort in that square, region, or bin.
 #
-# Data: app/data/, written by the build scripts. The Maine DMR data belong to that program: run the app on this
-# machine and do not deploy it to a public host.
+# Data: app/data/, written by the build scripts; no data are kept in this repository. Private sources are marked in
+# the app; where they may be hosted is set out in docs/01-setup-and-data-sources.md, Section 8.
 #
 #   Rscript -e 'shiny::runApp("app")'          # from the repository root
 

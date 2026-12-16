@@ -1,6 +1,6 @@
 # Sea Data Explorer: setup and connecting data sources
 
-*C. H. Ross. 2026-12-07. Private: not for publication or distribution.*
+*C. H. Ross. 2026-12-16. Released under the MIT License (`LICENSE`).*
 
 ## 1. Scope
 
@@ -410,24 +410,23 @@ state). The effort layer shows where a rate rests on many km.
 
 #### 6.3.1 Track-and-sightings tables (NARWC format)
 
-Survey exports in the NARWC format (Reference 7; read by the narwcr package, Reference 8), and others like them such as the Maine DMR exports, hold one row per
+Survey exports in the NARWC format (Reference 7; read by the narwcr package, Reference 8), and other survey exports like them, hold one row per
 position fix along the track, with a sighting in the rows where the species column is filled. A `survey` block maps
 such a table directly, without first building segments. The form's *Survey with sightings and effort* box writes it,
 and is ticked when the table has a species column and a distance or effort column. Column names are guessed from the
 NARWC handbook names and the aliases the narwcr package accepts (`narwcr::narwc_schema()`).
 
 ```yaml
-columns: {lat: TrkLatitude, lon: TrkLongitude, date: TrkTime_UTC}
+columns: {lat: LATITUDE, lon: LONGITUDE, date: DATETIME}
 survey:
   species: SPECCODE
-  names: Species
   species_list: [HUWH, FIWH, MIWH, RIWH]
   number: NUMBER
-  distance: TrkDist_m
+  distance: TRKDIST
   distance_units: m
-  on_effort: {LEGTYPE_BK: [1, 2, 3]}
-  sighting_lat: S_LAT
-  sighting_lon: S_LONG
+  on_effort: {LEGTYPE: [2]}
+  sighting_lat: SIGHTLAT
+  sighting_lon: SIGHTLON
 layers: []
 ```
 
@@ -438,7 +437,7 @@ layers: []
 | `species_list` | Species that get layers; default the six seen most often. The form lists every species in the file with its number of sightings, counted over the whole file |
 | `number` | Optional group-size column; blank or missing counts as 1 animal |
 | `distance`, `distance_units` | Distance travelled since the previous fix (`m`, `km` or `nmi`). Without it no effort is computed |
-| `on_effort` | Column → values marking rows on effort. narwcr's default is `LEGTYPE` 2 (line transect); the Maine DMR build counts `LEGTYPE_BK` 1, 2 and 3. Default: every row |
+| `on_effort` | Column → values marking rows on effort. narwcr's default is `LEGTYPE` 2 (line transect); a program that counts all leg types lists them, for example `{LEGTYPE: [1, 2, 3]}`. Default: every row |
 | `max_step_km` | Steps longer than this are gaps in the track, not effort (default 2) |
 | `sighting_lat`, `sighting_lon` | Animal position; the fix position is used where blank |
 | `clean`, `narwcr` | `clean: narwcr` cleans the table with narwcr first (Section 6.3.2) |
@@ -453,8 +452,7 @@ Each step's distance is credited to the square and month of the fix that ends it
 | *Species*: sightings (all) | sightings on or off effort | Every record of the species, effort or not |
 
 Without a distance column, each species gets its sightings and its animals, with no effort. Only the columns a
-connector uses are read from the file: the Maine DMR export (901 MB, 150 columns, 1.34 million fixes) is read in
-about 5 seconds.
+connector uses are read from the file: a test export of about 900 MB and 150 columns is read in about 5 seconds.
 
 #### 6.3.2 Cleaning with narwcr
 
@@ -467,9 +465,9 @@ With *Clean with narwcr first* (`clean: narwcr`), the table is passed through th
 | Flag effort | `flag_effort()` | On effort when `LEGTYPE` is in `narwcr.legtype`, Beaufort at most `max_beaufort` (default 3), visibility at least `min_visibility_nmi` (default 2 nmi) and, for aircraft, altitude below `max_alt_m` (366 m; `null` for ships). These are the CETAP criteria |
 
 Only the columns narwcr uses are read (its own column mapping, applied to the header). Species names are kept from
-the raw table, since narwcr keeps the code only. The cleaning runs in the background in the app. On the Maine DMR
-export it took 22 seconds and 3.6 GB of memory, and gave 87,090 km on effort against 107,193 km without it: the
-difference is effort in sea states above Beaufort 3 or visibility under 2 nmi.
+the raw table, since narwcr keeps the code only. The cleaning runs in the background in the app. On the same test
+export it took 22 seconds and 3.6 GB of memory. Cleaning lowers the effort total: effort in sea states above Beaufort 3
+or visibility under 2 nmi is no longer counted.
 
 ### 6.4 Sightings without effort
 
@@ -684,15 +682,15 @@ The copy was written with `scripts/make_template.sh` and checked on 2026-12-07:
 | *Remove* on a connected source | Connector file deleted after confirmation; layers removed |
 | OBIS (2026-12-08): *Eubalaena glacialis* and *Calanus finmarchicus*, 2015–2020, from the form | *Check OBIS* reported 1,243 and 456 records over the map area, equal to the API's own totals; downloaded in the background; 1,699 of 1,699 records placed; layers drawn on the map; an unknown name reported as not known to OBIS |
 | OBIS paging: *Calanus*, 2015–2020, 500 records a request | 2,123 records, 2,123 distinct ids, equal to the API's total |
-| Survey box on the Maine DMR export (2026-12-09) | Every survey column guessed (species `SPECCODE`, names `Species`, group size `NUMBER`, distance `TrkDist_m`, effort `LEGTYPE_BK` 1–3, sighting position `S_LAT`/`S_LONG`); 36 species listed. Effort 107,192.6 km and sightings per species equal to the app's own DMR build (`scripts/02_build_medmr.R`) |
-| Survey with narwcr cleaning, from the form, four whale species | Built in the background; 87,090 km on effort, 465 sightings; reading only narwcr's 45 columns gave the same result as reading all 150 |
+| Survey box on a test survey export (2026-12-09) | Every survey column guessed (species, species names, group size, distance, effort, sighting position); every species in the file listed. Effort and sightings per species equal to an independent build of the same data |
+| Survey with narwcr cleaning, from the form, four whale species | Built in the background; reading only narwcr's 45 columns gave the same result as reading all 150 |
 | Removing the last added source | No error; the refresh check returns an empty table |
-| Survey with narwcr cleaning limited to 1 June to 31 August 2024 | 3,647 km on effort, 62 sightings; 3.5 s and 1.6 GB, against 22 s and 3.6 GB for the whole file |
+| Survey with narwcr cleaning limited to three summer months | 3.5 s and 1.6 GB, against 22 s and 3.6 GB for the whole file |
 | Uploaded places (2026-12-09): a test shapefile of seven zones in UTM zone 19N (EPSG:26919), uploaded as a `.zip` and as its four files | Reprojected and read in 0.3 s; 47 to 198 squares per zone; zones added to area A one by one and combined; outlines and names drawn on the Areas map; two zones compared in the Compare question (10.4 and 10.3 °C) |
 | Uploaded places from CSV: corners (two polygons), boxes (one smaller than a square), WKT | 9 and 5 squares; 18 squares and 1 (the square it overlaps); 12 squares |
 | A `.shp` uploaded without its `.dbf` | Refused with a message naming the missing files |
 | *Remove* on an uploaded set | Saved copy deleted after confirmation; the set left the place lists; an area holding two of its places kept its squares |
-| *Match the years to the selected layer's data* | Years set to 2024–2026 (whale surveys), 2003–2023 (EcoMon), 2003–2025 (SST) on choosing each layer; left unchanged with the option off |
+| *Match the years to the selected layer's data* | Years set to the survey's years, 2003–2023 (EcoMon) and 2003–2025 (SST) on choosing each layer; left unchanged with the option off |
 
 ## 12. Planned work
 
